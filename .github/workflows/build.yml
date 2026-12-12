@@ -34,13 +34,14 @@ jobs:
           rm -rf app/test
           sed -i 's/android:label="[^"]*"/android:label="ولك الووو"/' app/android/app/src/main/AndroidManifest.xml
           sed -i '/<manifest/a <uses-permission android:name="android.permission.INTERNET"/>' app/android/app/src/main/AndroidManifest.xml
+                    sed -i '/<manifest/a <uses-permission android:name="android.permission.RECORD_AUDIO"/>' app/android/app/src/main/AndroidManifest.xml
           if [ -f icon.png ]; then
             for d in mdpi:48 hdpi:72 xhdpi:96 xxhdpi:144 xxxhdpi:192; do
               convert icon.png -resize ${d#*:}x${d#*:} app/android/app/src/main/res/mipmap-${d%:*}/ic_launcher.png
             done
           fi
           cd app
-          flutter pub add firebase_core firebase_auth cloud_firestore
+          flutter pub add firebase_core firebase_auth cloud_firestore record audioplayers path_provider
           flutter build apk --release
           cp build/app/outputs/flutter-apk/app-release.apk ../walak-alooo.apk
 
