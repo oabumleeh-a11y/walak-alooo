@@ -35,14 +35,16 @@ jobs:
           sed -i 's/android:label="[^"]*"/android:label="ولك الووو"/' app/android/app/src/main/AndroidManifest.xml
           sed -i '/<manifest/a <uses-permission android:name="android.permission.INTERNET"/>' app/android/app/src/main/AndroidManifest.xml
           sed -i '/<manifest/a <uses-permission android:name="android.permission.RECORD_AUDIO"/>' app/android/app/src/main/AndroidManifest.xml
-                    sed -i 's/<application/<application android:allowBackup="false" android:fullBackupContent="false"/' app/android/app/src/main/AndroidManifest.xml
+          sed -i 's/<application/<application android:allowBackup="false" android:fullBackupContent="false"/' app/android/app/src/main/AndroidManifest.xml
+          sed -i '/<manifest/a <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>' app/android/app/src/main/AndroidManifest.xml
+          echo '<resources><string name="google_app_id">1:99013971560:android:1903e68456ee3da55c75dd</string><string name="gcm_defaultSenderId">99013971560</string><string name="google_api_key">AIzaSyCxTJ1yd2At-ZKW8Tx9i4bn8ykrwJpD8OM</string><string name="project_id">walak-alooo</string><string name="google_storage_bucket">walak-alooo.firebasestorage.app</string></resources>' > app/android/app/src/main/res/values/firebase.xml
           if [ -f icon.png ]; then
             for d in app/android/app/src/main/res/mipmap-*; do
               cp icon.png "$d/ic_launcher.png"
             done
           fi
           cd app
-          flutter pub add firebase_core firebase_auth cloud_firestore record audioplayers path_provider image_picker
+          flutter pub add firebase_core firebase_auth cloud_firestore record audioplayers path_provider image_picker firebase_messaging http
           cp ../icon.png icon.png
           sed -i 's/^flutter:$/flutter:\n  assets:\n    - icon.png/' pubspec.yaml
           flutter build apk --release
