@@ -1,13 +1,16 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'dart:math' as math;
 import 'dart:typed_data';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:firebase_core/firebase_core.dart';
+import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:audioplayers/audioplayers.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:http/http.dart' as http;
 import 'package:image_picker/image_picker.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:record/record.dart';
@@ -340,9 +343,17 @@ class _ProfilePageState extends State<ProfilePage> {
             label: Text(busy ? 'لحظة...' : 'غيّر صورتي'),
           ),
           TextButton.icon(
-            onPressed: () {
-              Navigator.of(context).popUntil((route) => route.isFirst);
-              FirebaseAuth.instance.signOut();
+            onPressed: () async {
+              final navigator = Navigator.of(context);
+              try {
+                await db
+                    .collection('tokens')
+                    .doc(user.uid)
+                    .delete()
+                    .timeout(const Duration(seconds: 5));
+              } catch (_) {}
+              navigator.popUntil((route) => route.isFirst);
+              await FirebaseAuth.instance.signOut();
             },
             icon: const Icon(Icons.logout),
             label: const Text('طالع، باي 👋'),
@@ -392,6 +403,35 @@ String searchKey(String text) => text
     .replaceAll('ة', 'ه')
     .replaceAll('ى', 'ي');
 
+const serverUrl =
+    'https://script.google.com/macros/s/AKfycbxnkJ9BSTg0XjMIwL9wXuxqbYIHzy5g1thZQrFmo4tZ8gAu6ww9XNyXYcxZaxqK4tPf/exec';
+
+Future<Map<String, dynamic>> server(String action, [Map<String, String> extra = const {}]) async {
+  try {
+    final idToken = await FirebaseAuth.instance.currentUser!.getIdToken();
+    var response = await http
+        .post(Uri.parse(serverUrl),
+            body: jsonEncode({'action': action, 'idToken': idToken, ...extra}))
+        .timeout(const Duration(seconds: 30));
+    final next = response.headers['location'];
+    if (response.statusCode == 302 && next != null) {
+      response = await http.get(Uri.parse(next)).timeout(const Duration(seconds: 30));
+    }
+    return jsonDecode(utf8.decode(response.bodyBytes)) as Map<String, dynamic>;
+  } catch (_) {
+    return {'error': 'network'};
+  }
+}
+
+String problem(Object? error) => switch (error) {
+      'wrong' => 'الكود غلط يا معلم 🙅',
+      'expired' => 'الكود خلصت مدته، اطلب واحد جديد ⌛',
+      'tries' => 'خربطت كتير! اطلب كود جديد 😅',
+      'wait' => 'طوّل بالك دقيقة وبعدين اطلب كود ✋',
+      'network' => 'النت مقطوع أو الخادم ما رد 📡',
+      _ => 'صار خلل بالخادم 🛠️',
+    };
+
 class Gate extends StatefulWidget {
   const Gate({super.key});
 
@@ -400,13 +440,22 @@ class Gate extends StatefulWidget {
 }
 
 class _GateState extends State<Gate> {
+  final code = TextEditingController();
   bool ready = false;
   bool busy = true;
+  StreamSubscription<String>? refresh;
 
   @override
   void initState() {
     super.initState();
-    check(false);
+    check(true);
+  }
+
+  @override
+  void dispose() {
+    refresh?.cancel();
+    code.dispose();
+    super.dispose();
   }
 
   void show(String text) {
@@ -414,21 +463,36 @@ class _GateState extends State<Gate> {
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(text)));
   }
 
-  Future<void> check(bool tapped) async {
+  Future<void> check(bool sendIfNeeded) async {
     setState(() => busy = true);
     try {
-      await FirebaseAuth.instance.currentUser!.reload();
-      final user = FirebaseAuth.instance.currentUser!;
-      if (user.emailVerified) {
-        await user.getIdToken(true);
+      var user = FirebaseAuth.instance.currentUser!;
+      final result = await user.getIdTokenResult();
+      final login = '${result.claims!['auth_time']}';
+      final session =
+          await db.collection('sessions').doc(user.uid).collection('logins').doc(login).get();
+      if (session.exists) {
+        try {
+          await user.getIdToken(true);
+          await user.reload();
+        } catch (_) {}
+        user = FirebaseAuth.instance.currentUser!;
         final email = user.email!.toLowerCase();
         final display = user.displayName ?? '';
         final name = display.isEmpty ? email.split('@').first : display;
-        await db.collection('users').doc(user.uid).set({'name': name, 'search': searchKey(name)}, SetOptions(merge: true));
-        await db.collection('emails').doc(email).set({'uid': user.uid, 'name': name});
+        unawaited(db
+            .collection('users')
+            .doc(user.uid)
+            .set({'name': name, 'search': searchKey(name)}, SetOptions(merge: true))
+            .catchError((_) {}));
+        unawaited(db
+            .collection('emails')
+            .doc(email)
+            .set({'uid': user.uid, 'name': name}).catchError((_) {}));
         ready = true;
-      } else if (tapped) {
-        show('ولك لسا ما كبست الرابط! 😒 افتح إيميلك');
+        register(user.uid);
+      } else if (sendIfNeeded) {
+        await sendCode();
       }
     } on FirebaseException catch (e) {
       show('ما زبط: ${e.code}');
@@ -436,12 +500,34 @@ class _GateState extends State<Gate> {
     if (mounted) setState(() => busy = false);
   }
 
-  Future<void> resend() async {
+  Future<void> register(String uid) async {
     try {
-      await FirebaseAuth.instance.currentUser!.sendEmailVerification();
-      show('بعتنالك رابط التأكيد');
-    } on FirebaseException catch (e) {
-      show('ما زبط: ${e.code}');
+      final messaging = FirebaseMessaging.instance;
+      await messaging.requestPermission();
+      final doc = db.collection('tokens').doc(uid);
+      final token = await messaging.getToken();
+      if (token != null) await doc.set({'token': token});
+      refresh = messaging.onTokenRefresh.listen((t) => doc.set({'token': t}));
+    } catch (_) {
+      show('الإشعارات ما تفعّلت 🔕');
+    }
+  }
+
+  Future<void> sendCode() async {
+    final result = await server('sendCode');
+    show(result['ok'] == true ? 'بعتنالك كود على الإيميل 📬' : problem(result['error']));
+  }
+
+  Future<void> submit() async {
+    final typed = code.text.trim();
+    if (typed.length != 6) return show('الكود ٦ أرقام');
+    setState(() => busy = true);
+    final result = await server('checkCode', {'code': typed});
+    if (result['ok'] == true) {
+      await check(false);
+    } else {
+      show(problem(result['error']));
+      if (mounted) setState(() => busy = false);
     }
   }
 
@@ -457,17 +543,29 @@ class _GateState extends State<Gate> {
             child: ListView(
               padding: const EdgeInsets.all(24),
               children: [
+                const Center(child: Logo(size: 110)),
+                const SizedBox(height: 20),
                 Text(
-                  'لازم تأكد إيميلك:\n$email\n\nإذا ما وصلك الرابط اضغط "ابعت الرابط"، وشوف مجلد Spam.',
+                  'اكتب الكود اللي وصلك على:\n$email\nإذا مش ظاهر شوف مجلد Spam',
                   textAlign: TextAlign.center,
                   style: const TextStyle(fontSize: 17),
                 ),
-                const SizedBox(height: 24),
-                FilledButton(
-                  onPressed: busy ? null : () => check(true),
-                  child: const Text('والله كبسته، فوتني 🙏'),
+                const SizedBox(height: 16),
+                TextField(
+                  controller: code,
+                  keyboardType: TextInputType.number,
+                  textAlign: TextAlign.center,
+                  textDirection: TextDirection.ltr,
+                  style: const TextStyle(fontSize: 30, letterSpacing: 10),
+                  decoration: const InputDecoration(filled: true, fillColor: surface),
                 ),
-                TextButton(onPressed: resend, child: const Text('ابعت الرابط')),
+                const SizedBox(height: 16),
+                FilledButton(
+                  onPressed: busy ? null : submit,
+                  child: Text(busy ? 'لحظة...' : 'فوتني 🚪'),
+                ),
+                TextButton(
+                    onPressed: busy ? null : sendCode, child: const Text('ابعت كود جديد')),
                 TextButton(
                   onPressed: () => FirebaseAuth.instance.signOut(),
                   child: const Text('خروج'),
@@ -509,7 +607,6 @@ class _AuthPageState extends State<AuthPage> {
         final result = await auth.createUserWithEmailAndPassword(
             email: email.text.trim(), password: password.text);
         await result.user!.updateDisplayName(n);
-        await result.user!.sendEmailVerification();
       } else {
         await auth.signInWithEmailAndPassword(
             email: email.text.trim(), password: password.text);
@@ -927,6 +1024,7 @@ class _SearchPageState extends State<SearchPage> {
       batch.set(friendDoc(me, other), {'name': name, 'status': 'sent'});
       batch.set(friendDoc(other, me), {'name': myName, 'status': 'incoming'});
       await batch.commit();
+      unawaited(server('notify', {'to': other}));
       show('طار الطلب 🕊️');
     } on FirebaseException catch (e) {
       show('ما زبط: ${e.code}');
@@ -1052,6 +1150,7 @@ class _ChatRoomState extends State<ChatRoom> {
     batch.update(friendDoc(widget.uid, me), {...last, 'unread': FieldValue.increment(1)});
     try {
       await batch.commit();
+      unawaited(server('notify', {'to': widget.uid}));
     } on FirebaseException catch (e) {
       show('ما انبعتت: ${e.code}');
     }
