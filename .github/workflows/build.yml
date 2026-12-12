@@ -41,7 +41,9 @@ jobs:
             done
           fi
           cd app
-          flutter pub add firebase_core firebase_auth cloud_firestore record audioplayers path_provider
+          flutter pub add firebase_core firebase_auth cloud_firestore record audioplayers path_provider image_picker
+          cp ../icon.png icon.png
+          sed -i 's/^flutter:$/flutter:\n  assets:\n    - icon.png/' pubspec.yaml
           flutter build apk --release
           cp build/app/outputs/flutter-apk/app-release.apk ../walak-alooo.apk
 
