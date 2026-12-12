@@ -1,7 +1,22 @@
 import 'dart:async';
+import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:firebase_auth/firebase_auth.dart';
+import 'package:firebase_core/firebase_core.dart';
 import 'package:flutter/material.dart';
 
-void main() => runApp(const WalakApp());
+Future<void> main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  await Firebase.initializeApp(
+    options: const FirebaseOptions(
+      apiKey: 'AIzaSyCxTJ1yd2At-ZKW8Tx9i4bn8ykrwJpD8OM',
+      appId: '1:99013971560:android:1903e68456ee3da55c75dd',
+      messagingSenderId: '99013971560',
+      projectId: 'walak-alooo',
+      storageBucket: 'walak-alooo.firebasestorage.app',
+    ),
+  );
+  runApp(const WalakApp());
+}
 
 const bg = Color(0xFF0F0B1E);
 const surface = Color(0xFF1C1636);
@@ -45,7 +60,15 @@ class WalakApp extends StatelessWidget {
       ),
       builder: (context, child) =>
           Directionality(textDirection: TextDirection.rtl, child: child!),
-      home: const HomePage(),
+      home: StreamBuilder<User?>(
+        stream: FirebaseAuth.instance.authStateChanges(),
+        builder: (context, snap) {
+          if (snap.connectionState == ConnectionState.waiting) {
+            return const Scaffold(body: Center(child: CircularProgressIndicator()));
+          }
+          return snap.data == null ? const AuthPage() : const HomePage();
+        },
+      ),
     );
   }
 }
@@ -88,8 +111,9 @@ class Avatar extends StatelessWidget {
 }
 
 class Header extends StatelessWidget {
-  const Header(this.title, {super.key});
+  const Header(this.title, {super.key, this.action});
   final String title;
+  final Widget? action;
 
   @override
   Widget build(BuildContext context) {
@@ -100,8 +124,116 @@ class Header extends StatelessWidget {
         gradient: brand,
         borderRadius: BorderRadius.vertical(bottom: Radius.circular(28)),
       ),
-      child: Text(title,
-          style: const TextStyle(fontSize: 26, fontWeight: FontWeight.bold, color: Colors.white)),
+      child: Row(
+        children: [
+          Expanded(
+            child: Text(title,
+                style: const TextStyle(
+                    fontSize: 26, fontWeight: FontWeight.bold, color: Colors.white)),
+          ),
+          if (action != null) action!,
+        ],
+      ),
+    );
+  }
+}
+
+Future<void> saveProfile(User user, String name) {
+  return FirebaseFirestore.instance.collection('users').doc(user.uid).set({'name': name});
+}
+
+class AuthPage extends StatefulWidget {
+  const AuthPage({super.key});
+
+  @override
+  State<AuthPage> createState() => _AuthPageState();
+}
+
+class _AuthPageState extends State<AuthPage> {
+  final name = TextEditingController();
+  final email = TextEditingController();
+  final password = TextEditingController();
+  bool register = true;
+  bool busy = false;
+
+  Future<void> submit() async {
+    final messenger = ScaffoldMessenger.of(context);
+    final n = name.text.trim();
+    if (register && n.isEmpty) {
+      messenger.showSnackBar(const SnackBar(content: Text('اكتب اسمك')));
+      return;
+    }
+    setState(() => busy = true);
+    try {
+      final auth = FirebaseAuth.instance;
+      if (register) {
+        final result = await auth.createUserWithEmailAndPassword(
+            email: email.text.trim(), password: password.text);
+        await result.user!.updateDisplayName(n);
+        await saveProfile(result.user!, n);
+      } else {
+        await auth.signInWithEmailAndPassword(
+            email: email.text.trim(), password: password.text);
+      }
+    } on FirebaseException catch (e) {
+      messenger.showSnackBar(SnackBar(content: Text('ما زبط: ${e.code}')));
+    }
+    if (mounted) setState(() => busy = false);
+  }
+
+  @override
+  void dispose() {
+    name.dispose();
+    email.dispose();
+    password.dispose();
+    super.dispose();
+  }
+
+  Widget field(TextEditingController c, String label,
+      {bool secret = false, TextInputType? type}) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 12),
+      child: TextField(
+        controller: c,
+        obscureText: secret,
+        keyboardType: type,
+        decoration: InputDecoration(
+          labelText: label,
+          filled: true,
+          fillColor: surface,
+          border: OutlineInputBorder(borderRadius: BorderRadius.circular(18)),
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      body: Column(
+        children: [
+          const Header('ولك الووو 👋'),
+          Expanded(
+            child: ListView(
+              padding: const EdgeInsets.all(24),
+              children: [
+                if (register) field(name, 'الاسم'),
+                field(email, 'الإيميل', type: TextInputType.emailAddress),
+                field(password, 'كلمة السر (6 خانات على الأقل)', secret: true),
+                const SizedBox(height: 8),
+                FilledButton(
+                  onPressed: busy ? null : submit,
+                  child: Text(register ? 'إنشاء حساب' : 'دخول'),
+                ),
+                TextButton(
+                  onPressed: () => setState(() => register = !register),
+                  child: Text(register ? 'عندي حساب' : 'حساب جديد'),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
     );
   }
 }
@@ -115,11 +247,18 @@ class HomePage extends StatefulWidget {
 
 class _HomePageState extends State<HomePage> {
   int index = 0;
-  final Map<String, List<String>> messages = {};
+
+  @override
+  void initState() {
+    super.initState();
+    final user = FirebaseAuth.instance.currentUser!;
+    final n = user.displayName;
+    if (n != null && n.isNotEmpty) saveProfile(user, n);
+  }
 
   @override
   Widget build(BuildContext context) {
-    final pages = [ChatsPage(messages: messages), const CallsPage(), const ReelsPage()];
+    const pages = [ChatsPage(), CallsPage(), ReelsPage()];
     return Scaffold(
       body: pages[index],
       bottomNavigationBar: NavigationBar(
@@ -138,104 +277,75 @@ class _HomePageState extends State<HomePage> {
 }
 
 class ChatsPage extends StatefulWidget {
-  const ChatsPage({super.key, required this.messages});
-  final Map<String, List<String>> messages;
+  const ChatsPage({super.key});
 
   @override
   State<ChatsPage> createState() => _ChatsPageState();
 }
 
 class _ChatsPageState extends State<ChatsPage> {
-  Future<void> open(Contact c) async {
-    await Navigator.push(
-      context,
-      MaterialPageRoute(
-        builder: (_) => ChatRoom(
-          contact: c,
-          messages: widget.messages.putIfAbsent(c.name, () => []),
-        ),
-      ),
-    );
-    if (mounted) setState(() {});
-  }
+  final users = FirebaseFirestore.instance.collection('users').snapshots();
 
   @override
   Widget build(BuildContext context) {
+    final me = FirebaseAuth.instance.currentUser!.uid;
+    const palette = [Color(0xFF26A69A), Color(0xFFEC407A), Color(0xFF42A5F5), Color(0xFFFFA726)];
     return Column(
       children: [
-        const Header('ولك الووو 👋'),
-        SizedBox(
-          height: 108,
-          child: ListView(
-            scrollDirection: Axis.horizontal,
-            padding: const EdgeInsets.fromLTRB(12, 14, 12, 0),
-            children: [
-              for (final c in contacts)
-                Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 6),
-                  child: Column(
-                    children: [
-                      Container(
-                        padding: const EdgeInsets.all(3),
-                        decoration: const BoxDecoration(gradient: brand, shape: BoxShape.circle),
-                        child: Avatar(c),
-                      ),
-                      const SizedBox(height: 6),
-                      Text(c.name),
-                    ],
-                  ),
-                ),
-            ],
+        Header(
+          'ولك الووو 👋',
+          action: IconButton(
+            onPressed: () => FirebaseAuth.instance.signOut(),
+            icon: const Icon(Icons.logout, color: Colors.white),
           ),
         ),
         Expanded(
-          child: ListView(
-            padding: const EdgeInsets.all(12),
-            children: [
-              for (final c in contacts)
-                Card(
-                  color: surface,
-                  margin: const EdgeInsets.only(bottom: 10),
-                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-                  child: ListTile(
-                    contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
-                    leading: Avatar(c, radius: 26),
-                    title: Text(c.name, style: const TextStyle(fontWeight: FontWeight.bold)),
-                    subtitle: Text(
-                      widget.messages[c.name]?.lastOrNull ?? c.last,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                    trailing: Column(
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      children: [
-                        Text(c.time, style: const TextStyle(fontSize: 12, color: Colors.white54)),
-                        if (c.unread > 0 && !widget.messages.containsKey(c.name)) ...[
-                          const SizedBox(height: 4),
-                          CircleAvatar(
-                            radius: 10,
-                            backgroundColor: pink,
-                            child: Text('${c.unread}',
-                                style: const TextStyle(fontSize: 11, color: Colors.white)),
-                          ),
-                        ],
-                      ],
-                    ),
-                    onTap: () => open(c),
-                  ),
-                ),
-            ],
+          child: StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
+            stream: users,
+            builder: (context, snap) {
+              if (snap.hasError) return Center(child: Text('خطأ: ${snap.error}'));
+              if (!snap.hasData) return const Center(child: CircularProgressIndicator());
+              final others = snap.data!.docs.where((d) => d.id != me).toList();
+              if (others.isEmpty) {
+                return const Center(child: Text('لسا ما في حدا غيرك. خلي صاحبك يسجّل!'));
+              }
+              return ListView(
+                padding: const EdgeInsets.all(12),
+                children: [
+                  for (final d in others)
+                    person(d.id, '${d.data()['name']}',
+                        palette[d.id.codeUnitAt(0) % palette.length]),
+                ],
+              );
+            },
           ),
         ),
       ],
     );
   }
+
+  Widget person(String uid, String name, Color color) {
+    final c = Contact(name.isEmpty ? '؟' : name, '', '', 0, color, false);
+    return Card(
+      color: surface,
+      margin: const EdgeInsets.only(bottom: 10),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+      child: ListTile(
+        leading: Avatar(c, radius: 26),
+        title: Text(c.name, style: const TextStyle(fontWeight: FontWeight.bold)),
+        onTap: () => Navigator.push(
+          context,
+          MaterialPageRoute(builder: (_) => ChatRoom(contact: c, uid: uid)),
+        ),
+      ),
+    );
+  }
 }
 
 class ChatRoom extends StatefulWidget {
-  const ChatRoom({super.key, required this.contact, required this.messages});
+  const ChatRoom({super.key, required this.contact, required this.uid});
   final Contact contact;
-  final List<String> messages;
+  final String uid;
 
   @override
   State<ChatRoom> createState() => _ChatRoomState();
@@ -244,11 +354,31 @@ class ChatRoom extends StatefulWidget {
 class _ChatRoomState extends State<ChatRoom> {
   final input = TextEditingController();
 
-  void send() {
+  final me = FirebaseAuth.instance.currentUser!.uid;
+  late final CollectionReference<Map<String, dynamic>> messages;
+  late final Stream<QuerySnapshot<Map<String, dynamic>>> stream;
+
+  @override
+  void initState() {
+    super.initState();
+    final ids = [me, widget.uid]..sort();
+    messages = FirebaseFirestore.instance
+        .collection('chats')
+        .doc(ids.join('_'))
+        .collection('messages');
+    stream = messages.orderBy('at', descending: true).limit(100).snapshots();
+  }
+
+  Future<void> send() async {
     final text = input.text.trim();
     if (text.isEmpty) return;
-    setState(() => widget.messages.add(text));
+    final messenger = ScaffoldMessenger.of(context);
     input.clear();
+    try {
+      await messages.add({'from': me, 'text': text, 'at': FieldValue.serverTimestamp()});
+    } on FirebaseException catch (e) {
+      messenger.showSnackBar(SnackBar(content: Text('ما انبعتت: ${e.code}')));
+    }
   }
 
   @override
@@ -292,12 +422,20 @@ class _ChatRoomState extends State<ChatRoom> {
         child: Column(
           children: [
             Expanded(
-              child: ListView(
-                padding: const EdgeInsets.all(14),
-                children: [
-                  bubble(c.last, false),
-                  for (final m in widget.messages) bubble(m, true),
-                ],
+              child: StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
+                stream: stream,
+                builder: (context, snap) {
+                  if (snap.hasError) return Center(child: Text('خطأ: ${snap.error}'));
+                  final docs = snap.data?.docs ?? [];
+                  return ListView(
+                    reverse: true,
+                    padding: const EdgeInsets.all(14),
+                    children: [
+                      for (final d in docs)
+                        bubble('${d.data()['text']}', d.data()['from'] == me),
+                    ],
+                  );
+                },
               ),
             ),
             Padding(
