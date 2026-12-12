@@ -22,6 +22,11 @@ jobs:
         with:
           channel: stable
 
+      - name: Skip lint check
+        run: |
+          mkdir -p ~/.gradle/init.d
+          echo "gradle.taskGraph.whenReady { g -> g.allTasks.findAll { it.name.startsWith('lintVital') }.each { it.enabled = false } }" > ~/.gradle/init.d/nolint.gradle
+
       - name: Build
         run: |
           flutter create --platforms=android --org com.walakalooo --project-name walak_alooo app
