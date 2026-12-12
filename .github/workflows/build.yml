@@ -28,7 +28,9 @@ jobs:
           cp main.dart app/lib/main.dart
           rm -rf app/test
           sed -i 's/android:label="[^"]*"/android:label="ولك الووو"/' app/android/app/src/main/AndroidManifest.xml
+          sed -i '/<manifest/a <uses-permission android:name="android.permission.INTERNET"/>' app/android/app/src/main/AndroidManifest.xml
           cd app
+          flutter pub add firebase_core firebase_auth cloud_firestore
           flutter build apk --release
           cp build/app/outputs/flutter-apk/app-release.apk ../walak-alooo.apk
 
@@ -36,4 +38,3 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh release create "v${{ github.run_number }}" walak-alooo.apk --title "ولك الووو ${{ github.run_number }}" --notes "نسخة تجريبية"
-
