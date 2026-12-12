@@ -18,12 +18,13 @@ Future<void> main() async {
   runApp(const WalakApp());
 }
 
-const bg = Color(0xFF0F0B1E);
-const surface = Color(0xFF1C1636);
-const purple = Color(0xFF7C4DFF);
-const pink = Color(0xFFFF4D8D);
+const bg = Colors.white;
+const surface = Color(0xFFF0F2F5);
+const blue = Color(0xFF0084FF);
+const ink = Color(0xFF050505);
+const grey = Color(0xFF65676B);
 const brand = LinearGradient(
-  colors: [purple, pink],
+  colors: [blue, Color(0xFF00B2FF)],
   begin: Alignment.topRight,
   end: Alignment.bottomLeft,
 );
@@ -54,9 +55,9 @@ class WalakApp extends StatelessWidget {
       title: 'ولك الووو',
       debugShowCheckedModeBanner: false,
       theme: ThemeData(
-        brightness: Brightness.dark,
-        colorSchemeSeed: purple,
+        colorScheme: ColorScheme.fromSeed(seedColor: blue, primary: blue, surface: bg),
         scaffoldBackgroundColor: bg,
+        appBarTheme: const AppBarTheme(backgroundColor: bg, surfaceTintColor: bg),
       ),
       builder: (context, child) =>
           Directionality(textDirection: TextDirection.rtl, child: child!),
@@ -118,19 +119,13 @@ class Header extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Container(
-      width: double.infinity,
-      padding: EdgeInsets.fromLTRB(20, MediaQuery.of(context).padding.top + 18, 20, 22),
-      decoration: const BoxDecoration(
-        gradient: brand,
-        borderRadius: BorderRadius.vertical(bottom: Radius.circular(28)),
-      ),
+    return Padding(
+      padding: EdgeInsets.fromLTRB(16, MediaQuery.of(context).padding.top + 12, 12, 8),
       child: Row(
         children: [
           Expanded(
             child: Text(title,
-                style: const TextStyle(
-                    fontSize: 26, fontWeight: FontWeight.bold, color: Colors.white)),
+                style: const TextStyle(fontSize: 28, fontWeight: FontWeight.w800, color: ink)),
           ),
           if (action != null) action!,
         ],
@@ -143,6 +138,13 @@ final db = FirebaseFirestore.instance;
 
 DocumentReference<Map<String, dynamic>> friendDoc(String owner, String other) =>
     db.collection('users').doc(owner).collection('friends').doc(other);
+
+String searchKey(String text) => text
+    .trim()
+    .toLowerCase()
+    .replaceAll(RegExp('[أإآ]'), 'ا')
+    .replaceAll('ة', 'ه')
+    .replaceAll('ى', 'ي');
 
 class Gate extends StatefulWidget {
   const Gate({super.key});
@@ -176,7 +178,7 @@ class _GateState extends State<Gate> {
         final email = user.email!.toLowerCase();
         final display = user.displayName ?? '';
         final name = display.isEmpty ? email.split('@').first : display;
-        await db.collection('users').doc(user.uid).set({'name': name});
+        await db.collection('users').doc(user.uid).set({'name': name, 'search': searchKey(name)});
         await db.collection('emails').doc(email).set({'uid': user.uid, 'name': name});
         ready = true;
       } else if (tapped) {
@@ -345,8 +347,8 @@ class _HomePageState extends State<HomePage> {
     return Scaffold(
       body: pages[index],
       bottomNavigationBar: NavigationBar(
-        backgroundColor: surface,
-        indicatorColor: purple,
+        backgroundColor: bg,
+        indicatorColor: const Color(0xFFE7F3FF),
         selectedIndex: index,
         onDestinationSelected: (i) => setState(() => index = i),
         destinations: const [
@@ -375,40 +377,33 @@ class _ChatsPageState extends State<ChatsPage> {
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(text)));
   }
 
-  Future<void> addFriend() async {
-    var typed = '';
-    final email = await showDialog<String>(
+  void openSearch() {
+    Navigator.push(context, MaterialPageRoute(builder: (_) => const SearchPage()));
+  }
+
+  Future<void> deleteChat(String uid, String name) async {
+    final yes = await showDialog<bool>(
       context: context,
       builder: (dialog) => AlertDialog(
-        title: const Text('إضافة صديق'),
-        content: TextField(
-          keyboardType: TextInputType.emailAddress,
-          onChanged: (v) => typed = v,
-          decoration: const InputDecoration(labelText: 'إيميل صاحبك'),
-        ),
+        title: const Text('حذف المحادثة'),
+        content: Text('تنحذف محادثة $name من عندك بس. الصداقة بتضل.'),
         actions: [
-          TextButton(onPressed: () => Navigator.pop(dialog), child: const Text('إلغاء')),
-          FilledButton(
-              onPressed: () => Navigator.pop(dialog, typed), child: const Text('إرسال طلب')),
+          TextButton(onPressed: () => Navigator.pop(dialog, false), child: const Text('إلغاء')),
+          TextButton(
+              onPressed: () => Navigator.pop(dialog, true),
+              child: const Text('حذف', style: TextStyle(color: Colors.red))),
         ],
       ),
     );
-    final key = (email ?? '').trim().toLowerCase();
-    if (key.isEmpty || key.contains('/')) return;
+    if (yes != true) return;
     try {
-      final found = (await db.collection('emails').doc(key).get()).data();
-      if (found == null) return show('ما في حساب مؤكد بهالإيميل');
-      final other = '${found['uid']}';
-      if (other == me) return show('هاد إيميلك 😄');
-      if ((await friendDoc(me, other).get()).exists) {
-        return show('موجود بقائمتك من قبل');
-      }
-      final myName = (await db.collection('users').doc(me).get()).data()!['name'];
-      final batch = db.batch();
-      batch.set(friendDoc(me, other), {'name': found['name'], 'status': 'sent'});
-      batch.set(friendDoc(other, me), {'name': myName, 'status': 'incoming'});
-      await batch.commit();
-      show('انبعت الطلب ✅');
+      await friendDoc(me, uid).update({
+        'cleared': FieldValue.serverTimestamp(),
+        'last': FieldValue.delete(),
+        'lastFrom': FieldValue.delete(),
+        'lastAt': FieldValue.delete(),
+        'unread': 0,
+      });
     } on FirebaseException catch (e) {
       show('ما زبط: ${e.code}');
     }
@@ -435,19 +430,39 @@ class _ChatsPageState extends State<ChatsPage> {
     return Column(
       children: [
         Header(
-          'ولك الووو 👋',
+          'الدردشات',
           action: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
-              IconButton(
-                onPressed: addFriend,
-                icon: const Icon(Icons.person_add, color: Colors.white),
+              IconButton.filledTonal(
+                onPressed: openSearch,
+                style: IconButton.styleFrom(backgroundColor: surface),
+                icon: const Icon(Icons.person_add, color: ink),
               ),
-              IconButton(
+              IconButton.filledTonal(
                 onPressed: () => FirebaseAuth.instance.signOut(),
-                icon: const Icon(Icons.logout, color: Colors.white),
+                style: IconButton.styleFrom(backgroundColor: surface),
+                icon: const Icon(Icons.logout, color: ink),
               ),
             ],
+          ),
+        ),
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+          child: InkWell(
+            onTap: openSearch,
+            borderRadius: BorderRadius.circular(30),
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 11),
+              decoration: BoxDecoration(color: surface, borderRadius: BorderRadius.circular(30)),
+              child: const Row(
+                children: [
+                  Icon(Icons.search, color: grey),
+                  SizedBox(width: 10),
+                  Text('بحث', style: TextStyle(color: grey, fontSize: 16)),
+                ],
+              ),
+            ),
           ),
         ),
         Expanded(
@@ -462,10 +477,10 @@ class _ChatsPageState extends State<ChatsPage> {
               final docs = snap.data!.docs.toList()
                 ..sort((a, b) => when(b.data()).compareTo(when(a.data())));
               if (docs.isEmpty) {
-                return const Center(child: Text('اضغط أيقونة الإضافة فوق وضيف أصدقاءك'));
+                return const Center(child: Text('اضغط على البحث وضيف أصدقاءك'));
               }
               return ListView(
-                padding: const EdgeInsets.all(12),
+                padding: EdgeInsets.zero,
                 children: [for (final d in docs) person(d.id, d.data())],
               );
             },
@@ -497,49 +512,169 @@ class _ChatsPageState extends State<ChatsPage> {
               icon: const Icon(Icons.check_circle, color: Colors.greenAccent)),
           IconButton(
               onPressed: () => answer(uid, false),
-              icon: const Icon(Icons.cancel, color: pink)),
+              icon: const Icon(Icons.cancel, color: Colors.red)),
         ],
       );
     } else if (unread > 0) {
       trailing = CircleAvatar(
         radius: 12,
-        backgroundColor: pink,
+        backgroundColor: blue,
         child: Text('$unread', style: const TextStyle(fontSize: 12, color: Colors.white)),
       );
     }
 
-    return Card(
-      color: surface,
-      margin: const EdgeInsets.only(bottom: 10),
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-      child: ListTile(
-        leading: Avatar(c, radius: 26),
-        title: Text(c.name, style: const TextStyle(fontWeight: FontWeight.bold)),
+    return ListTile(
+        contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 4),
+        leading: Avatar(c, radius: 28),
+        title: Text(c.name,
+            style: TextStyle(
+                fontSize: 17, fontWeight: unread > 0 ? FontWeight.w900 : FontWeight.w500)),
         subtitle: Text(
           subtitle,
           maxLines: 1,
           overflow: TextOverflow.ellipsis,
           style: TextStyle(
             fontWeight: unread > 0 ? FontWeight.w900 : FontWeight.normal,
-            color: unread > 0 ? Colors.white : Colors.white54,
+            color: unread > 0 ? ink : grey,
           ),
         ),
         trailing: trailing,
+        onLongPress: status == 'friend' ? () => deleteChat(uid, c.name) : null,
         onTap: status == 'friend'
             ? () => Navigator.push(
                   context,
-                  MaterialPageRoute(builder: (_) => ChatRoom(contact: c, uid: uid)),
+                  MaterialPageRoute(
+                    builder: (_) => ChatRoom(
+                      contact: c,
+                      uid: uid,
+                      cleared: data.containsKey('cleared')
+                          ? (data['cleared'] as Timestamp?) ?? Timestamp.now()
+                          : null,
+                    ),
+                  ),
                 )
             : null,
+    );
+  }
+}
+
+class SearchPage extends StatefulWidget {
+  const SearchPage({super.key});
+
+  @override
+  State<SearchPage> createState() => _SearchPageState();
+}
+
+class _SearchPageState extends State<SearchPage> {
+  final me = FirebaseAuth.instance.currentUser!.uid;
+  List<MapEntry<String, String>> results = [];
+  String message = 'اكتب اسم صاحبك أو إيميله';
+  Timer? wait;
+  int latest = 0;
+
+  void show(String text) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(text)));
+  }
+
+  void typed(String text) {
+    wait?.cancel();
+    wait = Timer(const Duration(milliseconds: 400), () => search(text));
+  }
+
+  Future<void> search(String text) async {
+    final turn = ++latest;
+    final key = searchKey(text);
+    var found = <MapEntry<String, String>>[];
+    var note = 'ما لقينا حدا';
+    try {
+      if (key.isEmpty) {
+        note = 'اكتب اسم صاحبك أو إيميله';
+      } else if (key.contains('@')) {
+        final email = text.trim().toLowerCase();
+        if (!email.contains('/')) {
+          final d = (await db.collection('emails').doc(email).get()).data();
+          if (d != null) found = [MapEntry('${d['uid']}', '${d['name']}')];
+        }
+      } else {
+        final snap = await db
+            .collection('users')
+            .orderBy('search')
+            .startAt([key])
+            .endAt(['$key\uf8ff'])
+            .limit(20)
+            .get();
+        found = [for (final d in snap.docs) MapEntry(d.id, '${d.data()['name']}')];
+      }
+    } on FirebaseException catch (e) {
+      note = 'ما زبط: ${e.code}';
+    }
+    if (!mounted || turn != latest) return;
+    setState(() {
+      results = found.where((r) => r.key != me).toList();
+      message = note;
+    });
+  }
+
+  Future<void> add(String other, String name) async {
+    try {
+      final current = (await friendDoc(me, other).get()).data();
+      if (current != null) {
+        return show(current['status'] == 'friend' ? 'أنتو أصدقاء' : 'في طلب بينكم من قبل');
+      }
+      final myName = (await db.collection('users').doc(me).get()).data()!['name'];
+      final batch = db.batch();
+      batch.set(friendDoc(me, other), {'name': name, 'status': 'sent'});
+      batch.set(friendDoc(other, me), {'name': myName, 'status': 'incoming'});
+      await batch.commit();
+      show('انبعت الطلب ✅');
+    } on FirebaseException catch (e) {
+      show('ما زبط: ${e.code}');
+    }
+  }
+
+  @override
+  void dispose() {
+    wait?.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(
+        title: TextField(
+          autofocus: true,
+          onChanged: typed,
+          decoration: const InputDecoration(hintText: 'بحث', border: InputBorder.none),
+        ),
       ),
+      body: results.isEmpty
+          ? Center(child: Text(message, style: const TextStyle(color: grey)))
+          : ListView(
+              children: [
+                for (final r in results)
+                  ListTile(
+                    leading: Avatar(
+                        Contact(r.value.isEmpty ? '؟' : r.value, '', '', 0, blue, false),
+                        radius: 24),
+                    title: Text(r.value),
+                    trailing: FilledButton(
+                      onPressed: () => add(r.key, r.value),
+                      child: const Text('إضافة'),
+                    ),
+                  ),
+              ],
+            ),
     );
   }
 }
 
 class ChatRoom extends StatefulWidget {
-  const ChatRoom({super.key, required this.contact, required this.uid});
+  const ChatRoom({super.key, required this.contact, required this.uid, this.cleared});
   final Contact contact;
   final String uid;
+  final Timestamp? cleared;
 
   @override
   State<ChatRoom> createState() => _ChatRoomState();
@@ -601,11 +736,10 @@ class _ChatRoomState extends State<ChatRoom> {
         margin: const EdgeInsets.only(bottom: 8),
         padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 11),
         decoration: BoxDecoration(
-          gradient: mine ? brand : null,
-          color: mine ? null : surface,
+          color: mine ? blue : surface,
           borderRadius: BorderRadius.circular(20),
         ),
-        child: Text(text, style: const TextStyle(fontSize: 16, color: Colors.white)),
+        child: Text(text, style: TextStyle(fontSize: 16, color: mine ? Colors.white : ink)),
       ),
     );
   }
@@ -615,7 +749,6 @@ class _ChatRoomState extends State<ChatRoom> {
     final c = widget.contact;
     return Scaffold(
       appBar: AppBar(
-        backgroundColor: surface,
         title: Row(
           children: [
             Avatar(c, radius: 18),
@@ -632,7 +765,11 @@ class _ChatRoomState extends State<ChatRoom> {
                 stream: stream,
                 builder: (context, snap) {
                   if (snap.hasError) return Center(child: Text('خطأ: ${snap.error}'));
-                  final docs = snap.data?.docs ?? [];
+                  final since = widget.cleared;
+                  final docs = (snap.data?.docs ?? []).where((d) {
+                    final at = d.data()['at'] as Timestamp?;
+                    return since == null || at == null || at.compareTo(since) > 0;
+                  });
                   return ListView(
                     reverse: true,
                     padding: const EdgeInsets.all(14),
@@ -706,16 +843,16 @@ class CallsPage extends StatelessWidget {
                     contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
                     leading: Avatar(c, radius: 26),
                     title: Text(c.name, style: const TextStyle(fontWeight: FontWeight.bold)),
-                    subtitle: Text(c.time, style: const TextStyle(color: Colors.white54)),
+                    subtitle: Text(c.time, style: const TextStyle(color: grey)),
                     trailing: Row(
                       mainAxisSize: MainAxisSize.min,
                       children: [
                         IconButton(
                             onPressed: () => call(c, false),
-                            icon: const Icon(Icons.call_rounded, color: Colors.greenAccent)),
+                            icon: const Icon(Icons.call_rounded, color: blue)),
                         IconButton(
                             onPressed: () => call(c, true),
-                            icon: const Icon(Icons.videocam_rounded, color: pink)),
+                            icon: const Icon(Icons.videocam_rounded, color: blue)),
                       ],
                     ),
                   ),
@@ -774,7 +911,9 @@ class _CallScreenState extends State<CallScreen> {
   Widget build(BuildContext context) {
     final time =
         '${(seconds ~/ 60).toString().padLeft(2, '0')}:${(seconds % 60).toString().padLeft(2, '0')}';
-    return Scaffold(
+    return Theme(
+      data: ThemeData.dark(),
+      child: Scaffold(
       body: Container(
         width: double.infinity,
         decoration: const BoxDecoration(
@@ -799,10 +938,10 @@ class _CallScreenState extends State<CallScreen> {
               Row(
                 mainAxisAlignment: MainAxisAlignment.spaceEvenly,
                 children: [
-                  round(muted ? Icons.mic_off : Icons.mic, muted ? purple : Colors.white24,
+                  round(muted ? Icons.mic_off : Icons.mic, muted ? blue : Colors.white24,
                       () => setState(() => muted = !muted)),
                   round(Icons.call_end, Colors.red, () => Navigator.pop(context)),
-                  round(Icons.volume_up, speaker ? purple : Colors.white24,
+                  round(Icons.volume_up, speaker ? blue : Colors.white24,
                       () => setState(() => speaker = !speaker)),
                 ],
               ),
@@ -811,7 +950,7 @@ class _CallScreenState extends State<CallScreen> {
           ),
         ),
       ),
-    );
+    ));
   }
 }
 
@@ -843,7 +982,11 @@ class _ReelsPageState extends State<ReelsPage> {
       ([Color(0xFFC31432), Color(0xFF240B36)], '🍔', 'أطيب أكلة'),
       ([Color(0xFFF7971E), Color(0xFFFFD200)], '⚽', 'جول خرافي'),
     ];
-    return PageView.builder(
+    return Theme(
+      data: ThemeData.dark(),
+      child: Material(
+        color: Colors.black,
+        child: PageView.builder(
       scrollDirection: Axis.vertical,
       itemCount: looks.length,
       itemBuilder: (_, i) {
@@ -906,6 +1049,6 @@ class _ReelsPageState extends State<ReelsPage> {
           ),
         );
       },
-    );
+    )));
   }
 }
