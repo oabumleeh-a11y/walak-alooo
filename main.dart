@@ -1,8 +1,12 @@
 import 'dart:async';
+import 'dart:io';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:firebase_core/firebase_core.dart';
+import 'package:audioplayers/audioplayers.dart';
 import 'package:flutter/material.dart';
+import 'package:path_provider/path_provider.dart';
+import 'package:record/record.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -182,7 +186,7 @@ class _GateState extends State<Gate> {
         await db.collection('emails').doc(email).set({'uid': user.uid, 'name': name});
         ready = true;
       } else if (tapped) {
-        show('لسا ما تأكد. افتح الرابط اللي وصلك على الإيميل');
+        show('ولك لسا ما كبست الرابط! 😒 افتح إيميلك');
       }
     } on FirebaseException catch (e) {
       show('ما زبط: ${e.code}');
@@ -206,7 +210,7 @@ class _GateState extends State<Gate> {
     return Scaffold(
       body: Column(
         children: [
-          const Header('تأكيد الإيميل 📧'),
+          const Header('لحظة، مين إنت؟ 🕵️'),
           Expanded(
             child: ListView(
               padding: const EdgeInsets.all(24),
@@ -219,7 +223,7 @@ class _GateState extends State<Gate> {
                 const SizedBox(height: 24),
                 FilledButton(
                   onPressed: busy ? null : () => check(true),
-                  child: const Text('أكدت، دخّلني'),
+                  child: const Text('والله كبسته، فوتني 🙏'),
                 ),
                 TextButton(onPressed: resend, child: const Text('ابعت الرابط')),
                 TextButton(
@@ -253,7 +257,7 @@ class _AuthPageState extends State<AuthPage> {
     final messenger = ScaffoldMessenger.of(context);
     final n = name.text.trim();
     if (register && n.isEmpty) {
-      messenger.showSnackBar(const SnackBar(content: Text('اكتب اسمك')));
+      messenger.showSnackBar(const SnackBar(content: Text('شو اسمك يا غالي؟ 🤨')));
       return;
     }
     setState(() => busy = true);
@@ -316,11 +320,11 @@ class _AuthPageState extends State<AuthPage> {
                 const SizedBox(height: 8),
                 FilledButton(
                   onPressed: busy ? null : submit,
-                  child: Text(register ? 'إنشاء حساب' : 'دخول'),
+                  child: Text(register ? 'سجّلني يا معلم 😎' : 'فوتني 🚪'),
                 ),
                 TextButton(
                   onPressed: () => setState(() => register = !register),
-                  child: Text(register ? 'عندي حساب' : 'حساب جديد'),
+                  child: Text(register ? 'ولك أنا عندي حساب' : 'أنا جديد هون'),
                 ),
               ],
             ),
@@ -385,7 +389,7 @@ class _ChatsPageState extends State<ChatsPage> {
     final yes = await showDialog<bool>(
       context: context,
       builder: (dialog) => AlertDialog(
-        title: const Text('حذف المحادثة'),
+        title: const Text('متأكد يا زلمة؟ 🗑️'),
         content: Text('تنحذف محادثة $name من عندك بس. الصداقة بتضل.'),
         actions: [
           TextButton(onPressed: () => Navigator.pop(dialog, false), child: const Text('إلغاء')),
@@ -430,7 +434,7 @@ class _ChatsPageState extends State<ChatsPage> {
     return Column(
       children: [
         Header(
-          'الدردشات',
+          'ولك الووو 📞',
           action: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
@@ -477,7 +481,7 @@ class _ChatsPageState extends State<ChatsPage> {
               final docs = snap.data!.docs.toList()
                 ..sort((a, b) => when(b.data()).compareTo(when(a.data())));
               if (docs.isEmpty) {
-                return const Center(child: Text('اضغط على البحث وضيف أصدقاءك'));
+                return const Center(child: Text('ولا صاحب؟ 😢 كبّس على البحث ودوّرلك على حدا'));
               }
               return ListView(
                 padding: EdgeInsets.zero,
@@ -498,9 +502,9 @@ class _ChatsPageState extends State<ChatsPage> {
     final status = data['status'];
     final unread = (data['unread'] as num?)?.toInt() ?? 0;
 
-    String subtitle = '${data['last'] ?? 'ابدأ الدردشة'}';
-    if (status == 'sent') subtitle = 'بانتظار الموافقة';
-    if (status == 'incoming') subtitle = 'بعتلك طلب صداقة';
+    String subtitle = '${data['last'] ?? 'يلا احكيله الو 👋'}';
+    if (status == 'sent') subtitle = 'مستنيين حضرته يوافق ⏳';
+    if (status == 'incoming') subtitle = 'بده يصير صاحبك 🤝';
 
     Widget? trailing;
     if (status == 'incoming') {
@@ -568,7 +572,7 @@ class SearchPage extends StatefulWidget {
 class _SearchPageState extends State<SearchPage> {
   final me = FirebaseAuth.instance.currentUser!.uid;
   List<MapEntry<String, String>> results = [];
-  String message = 'اكتب اسم صاحبك أو إيميله';
+  String message = 'اكتب اسم صاحبك أو إيميله 🔎';
   Timer? wait;
   int latest = 0;
 
@@ -586,10 +590,10 @@ class _SearchPageState extends State<SearchPage> {
     final turn = ++latest;
     final key = searchKey(text);
     var found = <MapEntry<String, String>>[];
-    var note = 'ما لقينا حدا';
+    var note = 'دوّرنا تحت الكنباية وما لقينا حدا 🛋️';
     try {
       if (key.isEmpty) {
-        note = 'اكتب اسم صاحبك أو إيميله';
+        note = 'اكتب اسم صاحبك أو إيميله 🔎';
       } else if (key.contains('@')) {
         final email = text.trim().toLowerCase();
         if (!email.contains('/')) {
@@ -627,7 +631,7 @@ class _SearchPageState extends State<SearchPage> {
       batch.set(friendDoc(me, other), {'name': name, 'status': 'sent'});
       batch.set(friendDoc(other, me), {'name': myName, 'status': 'incoming'});
       await batch.commit();
-      show('انبعت الطلب ✅');
+      show('طار الطلب 🕊️');
     } on FirebaseException catch (e) {
       show('ما زبط: ${e.code}');
     }
@@ -681,72 +685,310 @@ class ChatRoom extends StatefulWidget {
 }
 
 class _ChatRoomState extends State<ChatRoom> {
+  static const emojis = ['👍', '❤️', '😂', '😘'];
   final input = TextEditingController();
-
   final me = FirebaseAuth.instance.currentUser!.uid;
+  final recorder = AudioRecorder();
+  final player = AudioPlayer();
   late final CollectionReference<Map<String, dynamic>> messages;
   late final Stream<QuerySnapshot<Map<String, dynamic>>> stream;
   late final StreamSubscription<DocumentSnapshot<Map<String, dynamic>>> reading;
+  late final StreamSubscription<void> finished;
+  Map<String, dynamic>? replying;
+  Timer? clock;
+  bool recording = false;
+  int seconds = 0;
+  String? playing;
 
   @override
   void initState() {
     super.initState();
     final ids = [me, widget.uid]..sort();
-    messages = FirebaseFirestore.instance
-        .collection('chats')
-        .doc(ids.join('_'))
-        .collection('messages');
+    messages = db.collection('chats').doc(ids.join('_')).collection('messages');
     stream = messages.orderBy('at', descending: true).limit(100).snapshots();
     final mine = friendDoc(me, widget.uid);
     reading = mine.snapshots().listen((d) {
       if (((d.data()?['unread'] as num?) ?? 0) > 0) mine.update({'unread': 0});
     });
-  }
-
-  Future<void> send() async {
-    final text = input.text.trim();
-    if (text.isEmpty) return;
-    final messenger = ScaffoldMessenger.of(context);
-    input.clear();
-    try {
-      final now = FieldValue.serverTimestamp();
-      final last = {'last': text, 'lastFrom': me, 'lastAt': now};
-      final batch = db.batch();
-      batch.set(messages.doc(), {'from': me, 'text': text, 'at': now});
-      batch.update(friendDoc(me, widget.uid), last);
-      batch.update(friendDoc(widget.uid, me), {...last, 'unread': FieldValue.increment(1)});
-      await batch.commit();
-    } on FirebaseException catch (e) {
-      messenger.showSnackBar(SnackBar(content: Text('ما انبعتت: ${e.code}')));
-    }
+    finished = player.onPlayerComplete.listen((_) {
+      if (mounted) setState(() => playing = null);
+    });
   }
 
   @override
   void dispose() {
+    clock?.cancel();
     reading.cancel();
+    finished.cancel();
+    recorder.dispose();
+    player.dispose();
     input.dispose();
     super.dispose();
   }
 
-  Widget bubble(String text, bool mine) {
+  void show(String text) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(text)));
+  }
+
+  String preview(Map<String, dynamic> m) =>
+      m['audio'] != null ? '🎤 رسالة صوتية' : '${m['text']}';
+
+  Future<void> deliver(String summary, Map<String, dynamic> content) async {
+    final reply = replying;
+    if (mounted) setState(() => replying = null);
+    final now = FieldValue.serverTimestamp();
+    final last = {'last': summary, 'lastFrom': me, 'lastAt': now};
+    final batch = db.batch();
+    batch.set(messages.doc(), {
+      ...content,
+      'from': me,
+      'at': now,
+      if (reply != null) 'reply': preview(reply),
+      if (reply != null) 'replyFrom': reply['from'],
+    });
+    batch.update(friendDoc(me, widget.uid), last);
+    batch.update(friendDoc(widget.uid, me), {...last, 'unread': FieldValue.increment(1)});
+    try {
+      await batch.commit();
+    } on FirebaseException catch (e) {
+      show('ما انبعتت: ${e.code}');
+    }
+  }
+
+  void send() {
+    final text = input.text.trim();
+    if (text.isEmpty) return;
+    input.clear();
+    deliver(text, {'text': text});
+  }
+
+  Future<void> startRecording() async {
+    try {
+      if (!await recorder.hasPermission()) return show('اسمحلي بالمايك، كيف بدي أسمعك؟ 🎤');
+      final dir = await getTemporaryDirectory();
+      await recorder.start(
+        const RecordConfig(
+            encoder: AudioEncoder.aacLc, bitRate: 32000, sampleRate: 22050, numChannels: 1),
+        path: '${dir.path}/voice.m4a',
+      );
+      if (!mounted) return;
+      setState(() {
+        recording = true;
+        seconds = 0;
+      });
+      clock = Timer.periodic(const Duration(seconds: 1), (_) {
+        setState(() => seconds++);
+        if (seconds >= 60) stopRecording(true);
+      });
+    } catch (e) {
+      show('ما زبط التسجيل: $e');
+    }
+  }
+
+  Future<void> stopRecording(bool keep) async {
+    if (!recording) return;
+    recording = false;
+    clock?.cancel();
+    final length = seconds;
+    setState(() {});
+    try {
+      final path = await recorder.stop();
+      if (!keep || path == null || length < 1) return;
+      final bytes = await File(path).readAsBytes();
+      await deliver('🎤 رسالة صوتية', {'text': '', 'audio': Blob(bytes), 'secs': length});
+    } catch (e) {
+      show('ما زبط التسجيل: $e');
+    }
+  }
+
+  Future<void> play(String id, Blob audio) async {
+    try {
+      await player.stop();
+      if (playing == id) {
+        setState(() => playing = null);
+        return;
+      }
+      final dir = await getTemporaryDirectory();
+      final file = File('${dir.path}/play_$id.m4a');
+      await file.writeAsBytes(audio.bytes);
+      await player.play(DeviceFileSource(file.path));
+      if (mounted) setState(() => playing = id);
+    } catch (e) {
+      show('ما اشتغل الصوت: $e');
+    }
+  }
+
+  Future<void> react(String id, String emoji, bool remove) async {
+    try {
+      await messages.doc(id).update({'reactions.$me': remove ? FieldValue.delete() : emoji});
+    } on FirebaseException catch (e) {
+      show('ما زبط: ${e.code}');
+    }
+  }
+
+  void options(String id, Map<String, dynamic> m) {
+    final current = (m['reactions'] as Map?)?[me];
+    showModalBottomSheet<void>(
+      context: context,
+      builder: (sheet) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const SizedBox(height: 12),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+              children: [
+                for (final e in emojis)
+                  InkWell(
+                    onTap: () {
+                      Navigator.pop(sheet);
+                      react(id, e, current == e);
+                    },
+                    child: CircleAvatar(
+                      radius: 28,
+                      backgroundColor: current == e ? const Color(0xFFCCE4FF) : surface,
+                      child: Text(e, style: const TextStyle(fontSize: 30)),
+                    ),
+                  ),
+              ],
+            ),
+            ListTile(
+              leading: const Icon(Icons.reply),
+              title: const Text('رد'),
+              onTap: () {
+                Navigator.pop(sheet);
+                setState(() => replying = m);
+              },
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget bubble(String id, Map<String, dynamic> m) {
+    final mine = m['from'] == me;
+    final color = mine ? Colors.white : ink;
+    final audio = m['audio'] as Blob?;
+    final reactions = (m['reactions'] as Map?)?.values.join(' ') ?? '';
+    final secs = (m['secs'] as num?)?.toInt() ?? 0;
     return Align(
       alignment: mine ? AlignmentDirectional.centerStart : AlignmentDirectional.centerEnd,
-      child: Container(
-        constraints: const BoxConstraints(maxWidth: 280),
-        margin: const EdgeInsets.only(bottom: 8),
-        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 11),
-        decoration: BoxDecoration(
-          color: mine ? blue : surface,
-          borderRadius: BorderRadius.circular(20),
+      child: GestureDetector(
+        onLongPress: () => options(id, m),
+        child: Column(
+          crossAxisAlignment: mine ? CrossAxisAlignment.start : CrossAxisAlignment.end,
+          children: [
+            Container(
+              constraints: const BoxConstraints(maxWidth: 280),
+              margin: EdgeInsets.only(bottom: reactions.isEmpty ? 8 : 2),
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 11),
+              decoration: BoxDecoration(
+                color: mine ? blue : surface,
+                borderRadius: BorderRadius.circular(20),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (m['reply'] != null)
+                    Container(
+                      margin: const EdgeInsets.only(bottom: 6),
+                      padding: const EdgeInsetsDirectional.only(start: 8),
+                      decoration: BoxDecoration(
+                        border: BorderDirectional(start: BorderSide(color: color, width: 3)),
+                      ),
+                      child: Text(
+                        '${m['replyFrom'] == me ? 'أنت' : widget.contact.name}: ${m['reply']}',
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(fontSize: 13, color: color.withAlpha(190)),
+                      ),
+                    ),
+                  if (audio != null)
+                    InkWell(
+                      onTap: () => play(id, audio),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(playing == id ? Icons.stop_circle : Icons.play_circle_fill,
+                              size: 36, color: color),
+                          const SizedBox(width: 10),
+                          Icon(Icons.graphic_eq, color: color),
+                          const SizedBox(width: 10),
+                          Text('0:${secs.toString().padLeft(2, '0')}',
+                              style: TextStyle(color: color)),
+                        ],
+                      ),
+                    )
+                  else
+                    Text('${m['text']}', style: TextStyle(fontSize: 16, color: color)),
+                ],
+              ),
+            ),
+            if (reactions.isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 8),
+                child: Text(reactions, style: const TextStyle(fontSize: 18)),
+              ),
+          ],
         ),
-        child: Text(text, style: TextStyle(fontSize: 16, color: mine ? Colors.white : ink)),
       ),
+    );
+  }
+
+  Widget sendButton(IconData icon, VoidCallback onPressed) {
+    return Container(
+      decoration: const BoxDecoration(gradient: brand, shape: BoxShape.circle),
+      child: IconButton(onPressed: onPressed, icon: Icon(icon, color: Colors.white)),
+    );
+  }
+
+  Widget composer() {
+    if (recording) {
+      return Row(
+        children: [
+          IconButton(
+              onPressed: () => stopRecording(false),
+              icon: const Icon(Icons.delete, color: Colors.red)),
+          Expanded(
+            child: Text('🔴 طربنا يا فنان... 0:${seconds.toString().padLeft(2, '0')}',
+                textAlign: TextAlign.center, style: const TextStyle(fontSize: 16)),
+          ),
+          sendButton(Icons.send_rounded, () => stopRecording(true)),
+        ],
+      );
+    }
+    return Row(
+      children: [
+        IconButton(onPressed: startRecording, icon: const Icon(Icons.mic, color: blue)),
+        Expanded(
+          child: TextField(
+            controller: input,
+            onSubmitted: (_) => send(),
+            decoration: InputDecoration(
+              hintText: 'احكي، سامعينك... 👂',
+              filled: true,
+              fillColor: surface,
+              contentPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+              border: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(30),
+                borderSide: BorderSide.none,
+              ),
+            ),
+          ),
+        ),
+        const SizedBox(width: 8),
+        sendButton(Icons.send_rounded, send),
+      ],
     );
   }
 
   @override
   Widget build(BuildContext context) {
     final c = widget.contact;
+    final reply = replying;
     return Scaffold(
       appBar: AppBar(
         title: Row(
@@ -770,47 +1012,37 @@ class _ChatRoomState extends State<ChatRoom> {
                     final at = d.data()['at'] as Timestamp?;
                     return since == null || at == null || at.compareTo(since) > 0;
                   });
+                  if (snap.hasData && docs.isEmpty) {
+                    return const Center(
+                        child: Text('ولا كلمة؟ 🦗\nابدأ إنت وقول الو',
+                            textAlign: TextAlign.center,
+                            style: TextStyle(fontSize: 18, color: grey)));
+                  }
                   return ListView(
                     reverse: true,
                     padding: const EdgeInsets.all(14),
-                    children: [
-                      for (final d in docs)
-                        bubble('${d.data()['text']}', d.data()['from'] == me),
-                    ],
+                    children: [for (final d in docs) bubble(d.id, d.data())],
                   );
                 },
               ),
             ),
-            Padding(
-              padding: const EdgeInsets.all(10),
-              child: Row(
-                children: [
-                  Expanded(
-                    child: TextField(
-                      controller: input,
-                      onSubmitted: (_) => send(),
-                      decoration: InputDecoration(
-                        hintText: 'اكتب رسالة...',
-                        filled: true,
-                        fillColor: surface,
-                        contentPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
-                        border: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(30),
-                          borderSide: BorderSide.none,
-                        ),
-                      ),
+            if (reply != null)
+              Container(
+                color: surface,
+                padding: const EdgeInsetsDirectional.only(start: 16),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: Text('رد على: ${preview(reply)}',
+                          maxLines: 1, overflow: TextOverflow.ellipsis),
                     ),
-                  ),
-                  const SizedBox(width: 8),
-                  Container(
-                    decoration: const BoxDecoration(gradient: brand, shape: BoxShape.circle),
-                    child: IconButton(
-                        onPressed: send,
-                        icon: const Icon(Icons.send_rounded, color: Colors.white)),
-                  ),
-                ],
+                    IconButton(
+                        onPressed: () => setState(() => replying = null),
+                        icon: const Icon(Icons.close)),
+                  ],
+                ),
               ),
-            ),
+            Padding(padding: const EdgeInsets.all(10), child: composer()),
           ],
         ),
       ),
