@@ -1,10 +1,14 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:math' as math;
+import 'dart:typed_data';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:audioplayers/audioplayers.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:image_picker/image_picker.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:record/record.dart';
 
@@ -34,7 +38,8 @@ const brand = LinearGradient(
 );
 
 class Contact {
-  const Contact(this.name, this.last, this.time, this.unread, this.color, this.online);
+  const Contact(this.name, this.last, this.time, this.unread, this.color, this.online, {this.uid});
+  final String? uid;
   final String name;
   final String last;
   final String time;
@@ -69,7 +74,7 @@ class WalakApp extends StatelessWidget {
         stream: FirebaseAuth.instance.authStateChanges(),
         builder: (context, snap) {
           if (snap.connectionState == ConnectionState.waiting) {
-            return const Scaffold(body: Center(child: CircularProgressIndicator()));
+            return const Scaffold(body: Center(child: Logo()));
           }
           final user = snap.data;
           return user == null ? const AuthPage() : Gate(key: ValueKey(user.uid));
@@ -79,23 +84,60 @@ class WalakApp extends StatelessWidget {
   }
 }
 
-class Avatar extends StatelessWidget {
+class Avatar extends StatefulWidget {
   const Avatar(this.contact, {super.key, this.radius = 28});
   final Contact contact;
   final double radius;
 
   @override
+  State<Avatar> createState() => _AvatarState();
+}
+
+class _AvatarState extends State<Avatar> {
+  Stream<DocumentSnapshot<Map<String, dynamic>>>? stream;
+
+  void listen() {
+    final uid = widget.contact.uid;
+    stream = uid == null ? null : db.collection('users').doc(uid).snapshots();
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    listen();
+  }
+
+  @override
+  void didUpdateWidget(Avatar old) {
+    super.didUpdateWidget(old);
+    if (old.contact.uid != widget.contact.uid) listen();
+  }
+
+  @override
   Widget build(BuildContext context) {
+    final contact = widget.contact;
+    final radius = widget.radius;
     return Stack(
       children: [
-        CircleAvatar(
-          radius: radius,
-          backgroundColor: contact.color,
-          child: Text(
-            contact.name.substring(0, 1),
-            style: TextStyle(
-                fontSize: radius * 0.8, color: Colors.white, fontWeight: FontWeight.bold),
-          ),
+        StreamBuilder<DocumentSnapshot<Map<String, dynamic>>>(
+          stream: stream,
+          builder: (context, snap) {
+            final photo = snap.data?.data()?['photo'] as Blob?;
+            return CircleAvatar(
+              radius: radius,
+              backgroundColor: contact.color,
+              backgroundImage: photo == null ? null : MemoryImage(photo.bytes),
+              child: photo != null
+                  ? null
+                  : Text(
+                      contact.name.substring(0, 1),
+                      style: TextStyle(
+                          fontSize: radius * 0.8,
+                          color: Colors.white,
+                          fontWeight: FontWeight.bold),
+                    ),
+            );
+          },
         ),
         if (contact.online)
           PositionedDirectional(
@@ -116,6 +158,201 @@ class Avatar extends StatelessWidget {
   }
 }
 
+class Sfx {
+  static final player = AudioPlayer();
+
+  static Future<void> play(String name) async {
+    try {
+      final dir = await getTemporaryDirectory();
+      final file = File('${dir.path}/sfx_$name.wav');
+      if (!await file.exists()) await file.writeAsBytes(wav(name));
+      await player.stop();
+      await player.play(DeviceFileSource(file.path));
+    } catch (_) {}
+  }
+
+  static Uint8List wav(String name) {
+    const rate = 22050;
+    final List<(double, double, double)> notes = switch (name) {
+      'send' => [(350.0, 1000.0, 0.12)],
+      'receive' => [(660.0, 660.0, 0.12), (880.0, 880.0, 0.12), (660.0, 1100.0, 0.22)],
+      'react' => [(300.0, 1300.0, 0.16), (1300.0, 450.0, 0.2)],
+      _ => [(520.0, 560.0, 0.35), (0.0, 0.0, 0.12), (520.0, 560.0, 0.35)],
+    };
+    final samples = <int>[];
+    var phase = 0.0;
+    for (final (from, to, length) in notes) {
+      final count = (rate * length).round();
+      for (var i = 0; i < count; i++) {
+        final k = i / count;
+        phase += 2 * math.pi * (from + (to - from) * k) / rate;
+        samples.add((math.sin(phase) * math.sin(math.pi * k) * 12000).round());
+      }
+    }
+    final data = ByteData(44 + samples.length * 2);
+    void text(int at, String value) {
+      for (var i = 0; i < value.length; i++) {
+        data.setUint8(at + i, value.codeUnitAt(i));
+      }
+    }
+
+    text(0, 'RIFF');
+    data.setUint32(4, 36 + samples.length * 2, Endian.little);
+    text(8, 'WAVE');
+    text(12, 'fmt ');
+    data.setUint32(16, 16, Endian.little);
+    data.setUint16(20, 1, Endian.little);
+    data.setUint16(22, 1, Endian.little);
+    data.setUint32(24, rate, Endian.little);
+    data.setUint32(28, rate * 2, Endian.little);
+    data.setUint16(32, 2, Endian.little);
+    data.setUint16(34, 16, Endian.little);
+    text(36, 'data');
+    data.setUint32(40, samples.length * 2, Endian.little);
+    for (var i = 0; i < samples.length; i++) {
+      data.setInt16(44 + i * 2, samples[i], Endian.little);
+    }
+    return data.buffer.asUint8List();
+  }
+}
+
+class Logo extends StatefulWidget {
+  const Logo({super.key, this.size = 160});
+  final double size;
+
+  @override
+  State<Logo> createState() => _LogoState();
+}
+
+class _LogoState extends State<Logo> with SingleTickerProviderStateMixin {
+  late final AnimationController shake =
+      AnimationController(vsync: this, duration: const Duration(milliseconds: 500))
+        ..repeat(reverse: true);
+
+  @override
+  void dispose() {
+    shake.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return RotationTransition(
+      turns: Tween(begin: -0.02, end: 0.02).animate(shake),
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(widget.size * 0.24),
+        child: Image.asset('icon.png', width: widget.size, height: widget.size),
+      ),
+    );
+  }
+}
+
+void burst(BuildContext context, String emoji) {
+  final overlay = Overlay.of(context);
+  late final OverlayEntry entry;
+  entry = OverlayEntry(
+    builder: (_) => IgnorePointer(
+      child: Center(
+        child: TweenAnimationBuilder<double>(
+          tween: Tween(begin: 0, end: 1),
+          duration: const Duration(milliseconds: 900),
+          onEnd: () => entry.remove(),
+          builder: (_, v, __) => Opacity(
+            opacity: (2 - 2 * v).clamp(0.0, 1.0),
+            child: Transform.translate(
+              offset: Offset(0, -120 * v),
+              child: Transform.scale(
+                scale: 0.3 + 1.2 * Curves.elasticOut.transform(v),
+                child: Text(emoji,
+                    style: const TextStyle(fontSize: 100, decoration: TextDecoration.none)),
+              ),
+            ),
+          ),
+        ),
+      ),
+    ),
+  );
+  overlay.insert(entry);
+}
+
+class ProfilePage extends StatefulWidget {
+  const ProfilePage({super.key});
+
+  @override
+  State<ProfilePage> createState() => _ProfilePageState();
+}
+
+class _ProfilePageState extends State<ProfilePage> {
+  final user = FirebaseAuth.instance.currentUser!;
+  bool busy = false;
+
+  Future<void> changePhoto() async {
+    final messenger = ScaffoldMessenger.of(context);
+    try {
+      final picked = await ImagePicker().pickImage(
+          source: ImageSource.gallery, maxWidth: 256, maxHeight: 256, imageQuality: 70);
+      if (picked == null) return;
+      setState(() => busy = true);
+      final bytes = await picked.readAsBytes();
+      if (bytes.length > 200000) {
+        messenger.showSnackBar(const SnackBar(content: Text('الصورة كبيرة كتير، جرّب غيرها 🐘')));
+      } else {
+        await db
+            .collection('users')
+            .doc(user.uid)
+            .set({'photo': Blob(bytes)}, SetOptions(merge: true));
+        Sfx.play('react');
+        messenger.showSnackBar(const SnackBar(content: Text('شو هالحلاوة! 😍')));
+      }
+    } catch (e) {
+      messenger.showSnackBar(SnackBar(content: Text('ما زبطت الصورة: $e')));
+    }
+    if (mounted) setState(() => busy = false);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final name = user.displayName ?? '';
+    final email = user.email ?? '';
+    final shown = name.isEmpty ? email.split('@').first : name;
+    return Scaffold(
+      appBar: AppBar(title: const Text('أنا 😎')),
+      body: ListView(
+        padding: const EdgeInsets.all(24),
+        children: [
+          Center(
+            child: GestureDetector(
+              onTap: busy ? null : changePhoto,
+              child: Avatar(
+                  Contact(shown.isEmpty ? '؟' : shown, '', '', 0, blue, false, uid: user.uid),
+                  radius: 70),
+            ),
+          ),
+          const SizedBox(height: 16),
+          Text(shown,
+              textAlign: TextAlign.center,
+              style: const TextStyle(fontSize: 26, fontWeight: FontWeight.bold)),
+          Text(email, textAlign: TextAlign.center, style: const TextStyle(color: grey)),
+          const SizedBox(height: 24),
+          FilledButton.icon(
+            onPressed: busy ? null : changePhoto,
+            icon: const Icon(Icons.photo_camera),
+            label: Text(busy ? 'لحظة...' : 'غيّر صورتي'),
+          ),
+          TextButton.icon(
+            onPressed: () {
+              Navigator.of(context).popUntil((route) => route.isFirst);
+              FirebaseAuth.instance.signOut();
+            },
+            icon: const Icon(Icons.logout),
+            label: const Text('طالع، باي 👋'),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
 class Header extends StatelessWidget {
   const Header(this.title, {super.key, this.action});
   final String title;
@@ -127,9 +364,14 @@ class Header extends StatelessWidget {
       padding: EdgeInsets.fromLTRB(16, MediaQuery.of(context).padding.top + 12, 12, 8),
       child: Row(
         children: [
+          ClipRRect(
+            borderRadius: BorderRadius.circular(12),
+            child: Image.asset('icon.png', width: 44, height: 44),
+          ),
+          const SizedBox(width: 10),
           Expanded(
             child: Text(title,
-                style: const TextStyle(fontSize: 28, fontWeight: FontWeight.w800, color: ink)),
+                style: const TextStyle(fontSize: 24, fontWeight: FontWeight.w800, color: ink)),
           ),
           if (action != null) action!,
         ],
@@ -182,7 +424,7 @@ class _GateState extends State<Gate> {
         final email = user.email!.toLowerCase();
         final display = user.displayName ?? '';
         final name = display.isEmpty ? email.split('@').first : display;
-        await db.collection('users').doc(user.uid).set({'name': name, 'search': searchKey(name)});
+        await db.collection('users').doc(user.uid).set({'name': name, 'search': searchKey(name)}, SetOptions(merge: true));
         await db.collection('emails').doc(email).set({'uid': user.uid, 'name': name});
         ready = true;
       } else if (tapped) {
@@ -314,6 +556,8 @@ class _AuthPageState extends State<AuthPage> {
             child: ListView(
               padding: const EdgeInsets.all(24),
               children: [
+                const Center(child: Logo(size: 130)),
+                const SizedBox(height: 20),
                 if (register) field(name, 'الاسم'),
                 field(email, 'الإيميل', type: TextInputType.emailAddress),
                 field(password, 'كلمة السر (6 خانات على الأقل)', secret: true),
@@ -344,6 +588,43 @@ class HomePage extends StatefulWidget {
 
 class _HomePageState extends State<HomePage> {
   int index = 0;
+  final seen = <String, int>{};
+  bool first = true;
+  late final StreamSubscription<QuerySnapshot<Map<String, dynamic>>> alerts;
+
+  @override
+  void initState() {
+    super.initState();
+    final me = FirebaseAuth.instance.currentUser!.uid;
+    alerts = db.collection('users').doc(me).collection('friends').snapshots().listen((snap) {
+      for (final d in snap.docs) {
+        final data = d.data();
+        final count = data['status'] == 'incoming'
+            ? 1
+            : (data['unread'] as num?)?.toInt() ?? 0;
+        if (!first && count > (seen[d.id] ?? 0)) {
+          Sfx.play('receive');
+          HapticFeedback.vibrate();
+          if (ChatRoom.open != d.id && mounted) {
+            ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+              behavior: SnackBarBehavior.floating,
+              content: Text(data['status'] == 'incoming'
+                  ? '🤝 ${data['name']} بده يصير صاحبك'
+                  : '📞 ولك الووو! ${data['name']}: ${data['last']}'),
+            ));
+          }
+        }
+        seen[d.id] = count;
+      }
+      first = false;
+    }, onError: (_) {});
+  }
+
+  @override
+  void dispose() {
+    alerts.cancel();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -443,10 +724,15 @@ class _ChatsPageState extends State<ChatsPage> {
                 style: IconButton.styleFrom(backgroundColor: surface),
                 icon: const Icon(Icons.person_add, color: ink),
               ),
-              IconButton.filledTonal(
-                onPressed: () => FirebaseAuth.instance.signOut(),
-                style: IconButton.styleFrom(backgroundColor: surface),
-                icon: const Icon(Icons.logout, color: ink),
+              const SizedBox(width: 6),
+              GestureDetector(
+                onTap: () => Navigator.push(
+                    context, MaterialPageRoute(builder: (_) => const ProfilePage())),
+                child: Avatar(
+                    Contact(FirebaseAuth.instance.currentUser!.email!.toUpperCase(), '', '', 0,
+                        blue, false,
+                        uid: me),
+                    radius: 20),
               ),
             ],
           ),
@@ -481,7 +767,16 @@ class _ChatsPageState extends State<ChatsPage> {
               final docs = snap.data!.docs.toList()
                 ..sort((a, b) => when(b.data()).compareTo(when(a.data())));
               if (docs.isEmpty) {
-                return const Center(child: Text('ولا صاحب؟ 😢 كبّس على البحث ودوّرلك على حدا'));
+                return const Center(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Logo(),
+                      SizedBox(height: 16),
+                      Text('ولا صاحب؟ 😢 كبّس على البحث ودوّرلك على حدا'),
+                    ],
+                  ),
+                );
               }
               return ListView(
                 padding: EdgeInsets.zero,
@@ -498,7 +793,8 @@ class _ChatsPageState extends State<ChatsPage> {
     const palette = [Color(0xFF26A69A), Color(0xFFEC407A), Color(0xFF42A5F5), Color(0xFFFFA726)];
     final name = '${data['name']}';
     final c = Contact(name.isEmpty ? '؟' : name, '', '', 0,
-        palette[uid.codeUnitAt(0) % palette.length], false);
+        palette[uid.codeUnitAt(0) % palette.length], false,
+        uid: uid);
     final status = data['status'];
     final unread = (data['unread'] as num?)?.toInt() ?? 0;
 
@@ -660,7 +956,7 @@ class _SearchPageState extends State<SearchPage> {
                 for (final r in results)
                   ListTile(
                     leading: Avatar(
-                        Contact(r.value.isEmpty ? '؟' : r.value, '', '', 0, blue, false),
+                        Contact(r.value.isEmpty ? '؟' : r.value, '', '', 0, blue, false, uid: r.key),
                         radius: 24),
                     title: Text(r.value),
                     trailing: FilledButton(
@@ -679,6 +975,8 @@ class ChatRoom extends StatefulWidget {
   final Contact contact;
   final String uid;
   final Timestamp? cleared;
+
+  static String? open;
 
   @override
   State<ChatRoom> createState() => _ChatRoomState();
@@ -703,6 +1001,7 @@ class _ChatRoomState extends State<ChatRoom> {
   @override
   void initState() {
     super.initState();
+    ChatRoom.open = widget.uid;
     final ids = [me, widget.uid]..sort();
     messages = db.collection('chats').doc(ids.join('_')).collection('messages');
     stream = messages.orderBy('at', descending: true).limit(100).snapshots();
@@ -717,6 +1016,7 @@ class _ChatRoomState extends State<ChatRoom> {
 
   @override
   void dispose() {
+    ChatRoom.open = null;
     clock?.cancel();
     reading.cancel();
     finished.cancel();
@@ -737,6 +1037,7 @@ class _ChatRoomState extends State<ChatRoom> {
   Future<void> deliver(String summary, Map<String, dynamic> content) async {
     final reply = replying;
     if (mounted) setState(() => replying = null);
+    Sfx.play('send');
     final now = FieldValue.serverTimestamp();
     final last = {'last': summary, 'lastFrom': me, 'lastAt': now};
     final batch = db.batch();
@@ -844,6 +1145,10 @@ class _ChatRoomState extends State<ChatRoom> {
                     onTap: () {
                       Navigator.pop(sheet);
                       react(id, e, current == e);
+                      if (current != e) {
+                        burst(context, e);
+                        Sfx.play('react');
+                      }
                     },
                     child: CircleAvatar(
                       radius: 28,
@@ -873,10 +1178,19 @@ class _ChatRoomState extends State<ChatRoom> {
     final audio = m['audio'] as Blob?;
     final reactions = (m['reactions'] as Map?)?.values.join(' ') ?? '';
     final secs = (m['secs'] as num?)?.toInt() ?? 0;
-    return Align(
+    return TweenAnimationBuilder<double>(
+      key: ValueKey(id),
+      tween: Tween(begin: 0.6, end: 1),
+      duration: const Duration(milliseconds: 350),
+      curve: Curves.easeOutBack,
+      builder: (_, scale, child) => Transform.scale(scale: scale, child: child),
+      child: Align(
       alignment: mine ? AlignmentDirectional.centerStart : AlignmentDirectional.centerEnd,
       child: GestureDetector(
-        onLongPress: () => options(id, m),
+        onLongPress: () {
+          HapticFeedback.mediumImpact();
+          options(id, m);
+        },
         child: Column(
           crossAxisAlignment: mine ? CrossAxisAlignment.start : CrossAxisAlignment.end,
           children: [
@@ -935,7 +1249,7 @@ class _ChatRoomState extends State<ChatRoom> {
           ],
         ),
       ),
-    );
+    ));
   }
 
   Widget sendButton(IconData icon, VoidCallback onPressed) {
@@ -1115,6 +1429,7 @@ class _CallScreenState extends State<CallScreen> {
   @override
   void initState() {
     super.initState();
+    Sfx.play('ring');
     timer = Timer.periodic(const Duration(seconds: 1), (_) => setState(() => seconds++));
   }
 
