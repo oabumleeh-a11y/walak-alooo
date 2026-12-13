@@ -420,6 +420,88 @@ void burst(BuildContext context, String emoji) {
   overlay.insert(entry);
 }
 
+
+class AudioWaveform extends StatefulWidget {
+  const AudioWaveform({super.key, required this.playing, required this.color});
+  final bool playing;
+  final Color color;
+
+  @override
+  State<AudioWaveform> createState() => _AudioWaveformState();
+}
+
+class _AudioWaveformState extends State<AudioWaveform>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController motion = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 720),
+  );
+
+  static const resting = [7.0, 11.0, 8.0, 16.0, 10.0, 19.0, 13.0, 8.0, 15.0, 7.0];
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.playing) motion.repeat();
+  }
+
+  @override
+  void didUpdateWidget(AudioWaveform oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.playing && !oldWidget.playing) {
+      motion.repeat();
+    } else if (!widget.playing && oldWidget.playing) {
+      motion.stop();
+      motion.value = 0;
+    }
+  }
+
+  @override
+  void dispose() {
+    motion.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AnimatedBuilder(
+      animation: motion,
+      builder: (context, _) => SizedBox(
+        width: 66,
+        height: 26,
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          mainAxisAlignment: MainAxisAlignment.center,
+          crossAxisAlignment: CrossAxisAlignment.center,
+          children: [
+            for (var i = 0; i < resting.length; i++)
+              Container(
+                width: 3,
+                height: widget.playing
+                    ? 5 + (math.sin(motion.value * 2 * math.pi + i * 0.78).abs() * 17)
+                    : resting[i],
+                margin: const EdgeInsets.symmetric(horizontal: 1.2),
+                decoration: BoxDecoration(
+                  color: widget.color.withAlpha(widget.playing ? 255 : 175),
+                  borderRadius: BorderRadius.circular(8),
+                  boxShadow: widget.playing
+                      ? [
+                          BoxShadow(
+                            color: widget.color.withAlpha(115),
+                            blurRadius: 7,
+                            spreadRadius: 0.5,
+                          )
+                        ]
+                      : const [],
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
 class ProfilePage extends StatefulWidget {
   const ProfilePage({super.key});
 
@@ -1684,6 +1766,51 @@ Timestamp dayAgo() => Timestamp.fromDate(DateTime.now().subtract(const Duration(
 
 typedef Statuses = List<QueryDocumentSnapshot<Map<String, dynamic>>>;
 
+
+void showStatusPersonOptions(
+  BuildContext context,
+  Contact contact,
+  String uid, {
+  required VoidCallback viewStatus,
+}) {
+  showModalBottomSheet<void>(
+    context: context,
+    backgroundColor: Colors.white,
+    shape: const RoundedRectangleBorder(
+      borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
+    ),
+    builder: (sheet) => SafeArea(
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: 10),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ListTile(
+              leading: const Icon(Icons.circle_outlined, color: blue),
+              title: const Text('مشاهدة الحالة'),
+              onTap: () {
+                Navigator.pop(sheet);
+                viewStatus();
+              },
+            ),
+            ListTile(
+              leading: const Icon(Icons.person_outline, color: blue),
+              title: const Text('مشاهدة الملف الشخصي'),
+              onTap: () {
+                Navigator.pop(sheet);
+                Navigator.push(
+                  context,
+                  MaterialPageRoute(builder: (_) => PersonPage(contact, uid)),
+                );
+              },
+            ),
+          ],
+        ),
+      ),
+    ),
+  );
+}
+
 // One arc for every status, with a small gap between them.
 class RingPainter extends CustomPainter {
   RingPainter(this.count);
@@ -1691,24 +1818,13 @@ class RingPainter extends CustomPainter {
 
   @override
   void paint(Canvas canvas, Size size) {
-    final box = (Offset.zero & size).deflate(1.5);
+    final radius = math.min(size.width, size.height) / 2 - 1.5;
+    final box = Rect.fromCircle(center: size.center(Offset.zero), radius: radius);
     final pen = Paint()
       ..style = PaintingStyle.stroke
       ..strokeWidth = 3.5
-      ..strokeCap = StrokeCap.round;
-    if (count == 0) {
-      pen.color = const Color(0xFFE3EAF2);
-    } else {
-      pen.shader = const SweepGradient(
-        colors: [
-          Color(0xFFFFB547),
-          Color(0xFFEF668B),
-          Color(0xFF8467E8),
-          Color(0xFF2196F3),
-          Color(0xFFFFB547),
-        ],
-      ).createShader(box);
-    }
+      ..strokeCap = StrokeCap.round
+      ..color = count == 0 ? const Color(0xFFE3EAF2) : const Color(0xFF2589E8);
     if (count <= 1) {
       canvas.drawOval(box, pen);
       return;
@@ -1821,12 +1937,23 @@ class _StatusStripState extends State<StatusStrip> {
       {Widget? trailing}) {
     return ListTile(
       onTap: onTap,
-      leading: CustomPaint(
-        painter: RingPainter(count),
-        child: Padding(
-          padding: const EdgeInsets.all(5),
-          child: Avatar(Contact(label.isEmpty ? '؟' : label, '', '', 0, blue, false, uid: uid),
-              radius: 24),
+      leading: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: uid == me
+            ? onTap
+            : () => showStatusPersonOptions(
+                  context,
+                  Contact(label.isEmpty ? '؟' : label, '', '', 0, blue, false, uid: uid),
+                  uid,
+                  viewStatus: onTap,
+                ),
+        child: CustomPaint(
+          painter: RingPainter(count),
+          child: Padding(
+            padding: const EdgeInsets.all(5),
+            child: Avatar(Contact(label.isEmpty ? '؟' : label, '', '', 0, blue, false, uid: uid),
+                radius: 24),
+          ),
         ),
       ),
       title: Text(label, style: const TextStyle(fontWeight: FontWeight.w600)),
@@ -2684,31 +2811,147 @@ class PersonPage extends StatelessWidget {
   final Contact contact;
   final String uid;
 
+  Future<void> message(BuildContext context, Map<String, dynamic>? data) async {
+    final me = FirebaseAuth.instance.currentUser!.uid;
+    try {
+      final relation = await friendDoc(me, uid).get();
+      if (relation.data()?['status'] != 'friend') {
+        if (context.mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('للمراسلة، أرسل طلب صداقة أولاً من البحث 🤝')),
+          );
+        }
+        return;
+      }
+      if (!context.mounted) return;
+      final name = '${data?['name'] ?? contact.name}';
+      Navigator.push(
+        context,
+        MaterialPageRoute(
+          builder: (_) => ChatRoom(
+            contact: Contact(name.isEmpty ? '؟' : name, '', '', 0, blue, false, uid: uid),
+            uid: uid,
+          ),
+        ),
+      );
+    } on FirebaseException catch (e) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('ما زبط فتح المحادثة: ${e.code}')),
+        );
+      }
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(title: const Text('الملف الشخصي')),
-      body: ListView(
-        padding: const EdgeInsets.all(24),
-        children: [
-          Center(child: Avatar(contact, radius: 90)),
-          const SizedBox(height: 16),
-          StreamBuilder<DocumentSnapshot<Map<String, dynamic>>>(
-            stream: db.collection('users').doc(uid).snapshots(),
-            builder: (context, snap) {
-              final data = snap.data?.data();
-              return Column(
-                children: [
-                  Text('${data?['name'] ?? contact.name}',
-                      style: const TextStyle(fontSize: 26, fontWeight: FontWeight.bold)),
-                  Text('${data?['bio'] ?? ''}',
+      body: StreamBuilder<DocumentSnapshot<Map<String, dynamic>>>(
+        stream: db.collection('users').doc(uid).snapshots(),
+        builder: (context, snap) {
+          final data = snap.data?.data();
+          final name = '${data?['name'] ?? contact.name}';
+          final bio = '${data?['bio'] ?? ''}';
+          final username = '${data?['username'] ?? ''}';
+          return ListView(
+            padding: const EdgeInsets.all(20),
+            children: [
+              Container(
+                padding: const EdgeInsets.fromLTRB(20, 26, 20, 22),
+                decoration: BoxDecoration(
+                  gradient: const LinearGradient(
+                    colors: [Color(0xFFEAF4FF), Colors.white, Color(0xFFFFF8EF)],
+                    begin: Alignment.topRight,
+                    end: Alignment.bottomLeft,
+                  ),
+                  borderRadius: BorderRadius.circular(26),
+                  border: Border.all(color: const Color(0xFFE3ECF5)),
+                ),
+                child: Column(
+                  children: [
+                    Container(
+                      padding: const EdgeInsets.all(4),
+                      decoration: BoxDecoration(
+                        shape: BoxShape.circle,
+                        border: Border.all(color: const Color(0xFF2589E8), width: 2.5),
+                      ),
+                      child: ClipOval(child: Avatar(contact, radius: 58)),
+                    ),
+                    const SizedBox(height: 15),
+                    Text(
+                      name,
                       textAlign: TextAlign.center,
-                      style: const TextStyle(fontSize: 16, color: grey)),
+                      style: const TextStyle(
+                        fontSize: 25,
+                        fontWeight: FontWeight.w800,
+                        color: navy,
+                      ),
+                    ),
+                    if (username.isNotEmpty)
+                      Padding(
+                        padding: const EdgeInsets.only(top: 4),
+                        child: Text('@$username', style: const TextStyle(color: grey)),
+                      ),
+                    if (bio.isNotEmpty)
+                      Padding(
+                        padding: const EdgeInsets.only(top: 10),
+                        child: Text(
+                          bio,
+                          textAlign: TextAlign.center,
+                          style: const TextStyle(fontSize: 15, color: grey, height: 1.4),
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 22),
+              const Text(
+                'تواصل معه',
+                textAlign: TextAlign.center,
+                style: TextStyle(fontSize: 17, fontWeight: FontWeight.w700, color: navy),
+              ),
+              const SizedBox(height: 12),
+              FilledButton.icon(
+                onPressed: () => message(context, data),
+                icon: const Icon(Icons.chat_bubble_outline),
+                label: const Text('مراسلة'),
+                style: FilledButton.styleFrom(
+                  minimumSize: const Size.fromHeight(48),
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(15)),
+                ),
+              ),
+              const SizedBox(height: 10),
+              Row(
+                children: [
+                  Expanded(
+                    child: OutlinedButton.icon(
+                      onPressed: () => soon(context, 'المكالمات الصوتية قيد التطوير'),
+                      icon: const Icon(Icons.call_outlined),
+                      label: const Text('مكالمة صوتية'),
+                      style: OutlinedButton.styleFrom(
+                        minimumSize: const Size.fromHeight(46),
+                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: OutlinedButton.icon(
+                      onPressed: () => soon(context, 'مكالمات الفيديو قيد التطوير'),
+                      icon: const Icon(Icons.videocam_outlined),
+                      label: const Text('مكالمة فيديو'),
+                      style: OutlinedButton.styleFrom(
+                        minimumSize: const Size.fromHeight(46),
+                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+                      ),
+                    ),
+                  ),
                 ],
-              );
-            },
-          ),
-        ],
+              ),
+            ],
+          );
+        },
       ),
     );
   }
@@ -2962,10 +3205,14 @@ class _ChatsPageState extends State<ChatsPage> {
       stream: status == 'friend' ? statusFeed(uid) : null,
       builder: (context, statusSnapshot) {
         final cutoff = DateTime.now().subtract(const Duration(hours: 24));
-        final recentStatuses = (statusSnapshot.data?.docs ?? []).where((doc) {
+        final recentItems = (statusSnapshot.data?.docs ?? []).where((doc) {
           final at = doc.data()['at'] as Timestamp?;
           return at != null && at.toDate().isAfter(cutoff);
-        }).length;
+        }).toList()
+          ..sort((a, b) =>
+              ((a.data()['at'] as Timestamp?)?.millisecondsSinceEpoch ?? 0)
+                  .compareTo((b.data()['at'] as Timestamp?)?.millisecondsSinceEpoch ?? 0));
+        final recentStatuses = recentItems.length;
         final hasStatus = status == 'friend' && recentStatuses > 0;
 
         return Container(
@@ -2987,23 +3234,50 @@ class _ChatsPageState extends State<ChatsPage> {
           child: ListTile(
             contentPadding: const EdgeInsets.symmetric(horizontal: 13, vertical: 6),
             minVerticalPadding: 9,
-            leading: status == 'friend'
-                ? Active(
+            leading: GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTap: () {
+                if (hasStatus) {
+                  showStatusPersonOptions(
+                    context,
+                    c,
                     uid,
-                    builder: (context, online, _) {
-                      final picture = dotted(Avatar(c, radius: 25), online);
-                      return hasStatus
-                          ? CustomPaint(
-                              painter: RingPainter(recentStatuses),
-                              child: Padding(
-                                padding: const EdgeInsets.all(4),
-                                child: picture,
-                              ),
-                            )
-                          : picture;
-                    },
-                  )
-                : Avatar(c, radius: 27),
+                    viewStatus: () => Navigator.push(
+                      context,
+                      MaterialPageRoute(
+                        builder: (_) => StatusViewer(
+                          name: c.name,
+                          items: recentItems,
+                          mine: false,
+                        ),
+                      ),
+                    ),
+                  );
+                } else {
+                  Navigator.push(
+                    context,
+                    MaterialPageRoute(builder: (_) => PersonPage(c, uid)),
+                  );
+                }
+              },
+              child: status == 'friend'
+                  ? Active(
+                      uid,
+                      builder: (context, online, _) {
+                        final picture = dotted(Avatar(c, radius: 25), online);
+                        return hasStatus
+                            ? CustomPaint(
+                                painter: RingPainter(recentStatuses),
+                                child: Padding(
+                                  padding: const EdgeInsets.all(4),
+                                  child: picture,
+                                ),
+                              )
+                            : picture;
+                      },
+                    )
+                  : Avatar(c, radius: 27),
+            ),
             title: Text(
               c.name,
               maxLines: 1,
@@ -4740,6 +5014,8 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
                           else
                             Text(face(id), style: const TextStyle(fontSize: 32)),
                           const SizedBox(width: 8),
+                          AudioWaveform(playing: playing == id, color: color),
+                          const SizedBox(width: 7),
                           Flexible(
                               child: Text(clip == 'custom' ? '${m['title']}' : clipName(clip),
                                   style: TextStyle(fontSize: 16, color: color))),
@@ -4755,8 +5031,8 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
                           Icon(playing == id ? Icons.stop_circle : Icons.play_circle_fill,
                               size: 36, color: color),
                           const SizedBox(width: 10),
-                          Icon(Icons.graphic_eq, color: color),
-                          const SizedBox(width: 10),
+                          AudioWaveform(playing: playing == id, color: color),
+                          const SizedBox(width: 8),
                           Text('0:${secs.toString().padLeft(2, '0')}',
                               style: TextStyle(color: color)),
                         ],
