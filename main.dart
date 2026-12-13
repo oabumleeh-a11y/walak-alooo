@@ -4499,7 +4499,36 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
     }
   }
 
-${addGifMethod}  void pickSticker() {
+  Future<void> addGifSticker() async {
+    try {
+      final picked = await openFile(acceptedTypeGroups: [
+        XTypeGroup(label: 'GIF متحرك', extensions: ['gif'], mimeTypes: ['image/gif'])
+      ]);
+      if (picked == null || !mounted) return;
+      final name = picked.name.isEmpty ? 'sticker.gif' : picked.name;
+      if (!name.toLowerCase().endsWith('.gif')) return show('اختار ملف GIF فقط 🎞️');
+      final length = await picked.length();
+      if (length > 700000) return show('حجم الملصق المتحرك يجب أن يكون أقل من 700 كيلوبايت 🐘');
+      final bytes = await picked.readAsBytes();
+      final valid = bytes.length >= 6 &&
+          (String.fromCharCodes(bytes.take(6)) == 'GIF87a' ||
+              String.fromCharCodes(bytes.take(6)) == 'GIF89a');
+      if (!valid) return show('الملف المختار مش GIF صالح 😕');
+      await myStickers.add({
+        'kind': 'gif',
+        'name': name,
+        'data': Blob(bytes),
+        'createdAt': FieldValue.serverTimestamp(),
+      });
+      show('انضاف الملصق المتحرك 🤩');
+    } on FirebaseException catch (e) {
+      show('ما انحفظ الملصق: ${e.code}');
+    } catch (e) {
+      show('ما زبط ملف GIF: $e');
+    }
+  }
+
+  void pickSticker() {
     final assets = Media.inside('stickers', Media.pictures);
     final builtInStatic = assets.where((p) => !p.toLowerCase().endsWith('.gif')).toList();
     final builtInAnimated = assets.where((p) => p.toLowerCase().endsWith('.gif')).toList();
@@ -4603,7 +4632,7 @@ ${addGifMethod}  void pickSticker() {
                 }
                 if (all || animated) {
                   children.add(addTile(
-                    icon: Icons.gif_box_outlined,
+                    icon: Icons.gif,
                     label: 'إضافة GIF متحرك',
                     action: addGifSticker,
                   ));
