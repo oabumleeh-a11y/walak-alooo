@@ -247,8 +247,19 @@ jobs:
           class Notify : BroadcastReceiver() {
               override fun onReceive(context: Context, intent: Intent) {
                   val sender = intent.getStringExtra("sender") ?: return
-                  val title = intent.getStringExtra("title") ?: return
-                  val body = intent.getStringExtra("body") ?: ""
+                  val rawTitle = intent.getStringExtra("title") ?: return
+                  // A message notification must look like a message, not a phone call.
+                  // Some sender titles arrive with a phone symbol; keep the person's name only.
+                  val title = rawTitle.replace("📞", "").replace("☎️", "").replace("☎", "")
+                      .trim().ifBlank { "رسالة جديدة" }
+                  val rawBody = intent.getStringExtra("body") ?: ""
+                  val body = when (rawBody.trim()) {
+                      "صورة", "صورة 📷", "📷 صورة" -> "أرسل لك صورة 📷"
+                      "فيديو", "فيديو 🎬", "🎬 فيديو" -> "أرسل لك فيديو 🎬"
+                      "رسالة صوتية", "🎤 رسالة صوتية" -> "أرسل لك رسالة صوتية 🎤"
+                      "ملصق", "🤪 ملصق" -> "أرسل لك ملصق 🤪"
+                      else -> rawBody.trim().ifBlank { "أرسل لك رسالة" }
+                  }
                   if (!sender.all { it.isLetterOrDigit() } || isOpen(context)) return
 
                   val file = File(context.filesDir, "avatar_$sender")
@@ -264,6 +275,10 @@ jobs:
                       else Notification.Builder(context)
                   builder.setSmallIcon(R.drawable.ic_notify)
                       .setColor(0xFF0084FF.toInt())
+                      .setCategory(Notification.CATEGORY_MESSAGE)
+                      .setVisibility(Notification.VISIBILITY_PRIVATE)
+                      .setShowWhen(true)
+                      .setWhen(System.currentTimeMillis())
                       .setContentTitle(title)
                       .setContentText(body)
                       .setLargeIcon(face)
@@ -286,7 +301,10 @@ jobs:
                               .addMessage(body, System.currentTimeMillis(), person)
                           builder.setStyle(style).setShortcutId(sender)
                       } catch (e: Exception) {
+                          builder.setStyle(Notification.BigTextStyle().bigText(body))
                       }
+                  } else {
+                      builder.setStyle(Notification.BigTextStyle().bigText(body))
                   }
                   context.getSystemService(NotificationManager::class.java)
                       .notify(sender.hashCode(), builder.build())
