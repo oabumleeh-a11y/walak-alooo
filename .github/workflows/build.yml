@@ -69,6 +69,106 @@ jobs:
               }
           }
           KOTLIN
+          cat > app/android/app/src/main/kotlin/com/walakalooo/walak_alooo/Notify.kt <<'KOTLIN'
+          package com.walakalooo.walak_alooo
+
+          import android.app.ActivityManager
+          import android.app.KeyguardManager
+          import android.app.Notification
+          import android.app.NotificationManager
+          import android.app.PendingIntent
+          import android.app.Person
+          import android.content.BroadcastReceiver
+          import android.content.Context
+          import android.content.Intent
+          import android.content.pm.ShortcutInfo
+          import android.content.pm.ShortcutManager
+          import android.graphics.Bitmap
+          import android.graphics.BitmapFactory
+          import android.graphics.Canvas
+          import android.graphics.Paint
+          import android.graphics.PorterDuff
+          import android.graphics.PorterDuffXfermode
+          import android.graphics.Rect
+          import android.graphics.drawable.Icon
+          import android.os.Build
+          import java.io.File
+
+          class Notify : BroadcastReceiver() {
+              override fun onReceive(context: Context, intent: Intent) {
+                  val sender = intent.getStringExtra("sender") ?: return
+                  val title = intent.getStringExtra("title") ?: return
+                  val body = intent.getStringExtra("body") ?: ""
+                  if (!sender.all { it.isLetterOrDigit() } || isOpen(context)) return
+
+                  val file = File(context.filesDir, "avatar_$sender")
+                  val photo = (if (file.exists()) BitmapFactory.decodeFile(file.path) else null)
+                      ?: BitmapFactory.decodeResource(context.resources, R.mipmap.ic_launcher)
+                  val face = circle(photo)
+                  val open = context.packageManager.getLaunchIntentForPackage(context.packageName) ?: return
+                  val tap = PendingIntent.getActivity(context, sender.hashCode(), open,
+                      PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+
+                  @Suppress("DEPRECATION")
+                  val builder = if (Build.VERSION.SDK_INT >= 26) Notification.Builder(context, "walak")
+                      else Notification.Builder(context)
+                  builder.setSmallIcon(R.drawable.ic_notify)
+                      .setColor(0xFF0084FF.toInt())
+                      .setContentTitle(title)
+                      .setContentText(body)
+                      .setLargeIcon(face)
+                      .setContentIntent(tap)
+                      .setAutoCancel(true)
+
+                  if (Build.VERSION.SDK_INT >= 30) {
+                      try {
+                          val person = Person.Builder().setName(title).setKey(sender)
+                              .setIcon(Icon.createWithBitmap(face)).build()
+                          val shortcut = ShortcutInfo.Builder(context, sender)
+                              .setShortLabel(title)
+                              .setIcon(Icon.createWithBitmap(face))
+                              .setIntent(Intent(open).setAction(Intent.ACTION_VIEW))
+                              .setPerson(person)
+                              .setLongLived(true)
+                              .build()
+                          context.getSystemService(ShortcutManager::class.java).pushDynamicShortcut(shortcut)
+                          val style = Notification.MessagingStyle(Person.Builder().setName("أنا").build())
+                              .addMessage(body, System.currentTimeMillis(), person)
+                          builder.setStyle(style).setShortcutId(sender)
+                      } catch (e: Exception) {
+                      }
+                  }
+                  context.getSystemService(NotificationManager::class.java)
+                      .notify(sender.hashCode(), builder.build())
+              }
+
+              private fun isOpen(context: Context): Boolean {
+                  if (context.getSystemService(KeyguardManager::class.java).isKeyguardLocked) return false
+                  val running = context.getSystemService(ActivityManager::class.java).runningAppProcesses
+                      ?: return false
+                  return running.any {
+                      it.processName == context.packageName &&
+                          it.importance == ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND
+                  }
+              }
+
+              private fun circle(source: Bitmap): Bitmap {
+                  val size = 192
+                  val result = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+                  val canvas = Canvas(result)
+                  val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+                  canvas.drawCircle(size / 2f, size / 2f, size / 2f, paint)
+                  paint.xfermode = PorterDuffXfermode(PorterDuff.Mode.SRC_IN)
+                  val side = minOf(source.width, source.height)
+                  val left = (source.width - side) / 2
+                  val top = (source.height - side) / 2
+                  canvas.drawBitmap(source, Rect(left, top, left + side, top + side),
+                      Rect(0, 0, size, size), paint)
+                  return result
+              }
+          }
+          KOTLIN
+          sed -i 's#</application>#<receiver android:name=".Notify" android:exported="true" android:permission="com.google.android.c2dm.permission.SEND"><intent-filter><action android:name="com.google.android.c2dm.intent.RECEIVE"/></intent-filter></receiver></application>#' app/android/app/src/main/AndroidManifest.xml
           if [ -f icon.png ]; then
             for d in app/android/app/src/main/res/mipmap-*; do
               cp icon.png "$d/ic_launcher.png"
