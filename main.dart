@@ -3,13 +3,16 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:math' as math;
 import 'dart:typed_data';
+import 'dart:ui' as ui;
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:firebase_core/firebase_core.dart';
+import 'package:file_selector/file_selector.dart';
 import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:audioplayers/audioplayers.dart' hide Source;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:google_mlkit_subject_segmentation/google_mlkit_subject_segmentation.dart';
 import 'package:http/http.dart' as http;
 import 'package:image_picker/image_picker.dart';
 import 'package:path_provider/path_provider.dart';
@@ -214,7 +217,7 @@ class Sfx {
       final dir = await getTemporaryDirectory();
       final File file;
       if (asset.isEmpty) {
-        file = File('${dir.path}/sfx2_$name.wav');
+        file = File('${dir.path}/sfx3_$name.wav');
         await file.writeAsBytes(wav(name));
       } else {
         final ending = asset.substring(asset.lastIndexOf('.'));
@@ -229,13 +232,25 @@ class Sfx {
 
   static Uint8List wav(String name) {
     const rate = 22050;
+    if (name == 'send') {
+      // A short, soft bubble pop.
+      var turn = 0.0;
+      return wrap([
+        for (var i = 0; i < rate * 0.11; i++)
+          () {
+            final t = i / rate;
+            turn += 2 * math.pi * (480 + 420 * math.min(1.0, t / 0.05)) / rate;
+            final level = math.min(1.0, t / 0.006) * math.exp(-t * 38);
+            return (math.sin(turn) * level * 11000).round();
+          }()
+      ]);
+    }
     // (start pitch, end pitch, seconds, noise amount)
     const ha = (520.0, 360.0, 0.11, 0.12);
     const gap = (0.0, 0.0, 0.06, 0.0);
     const thump = (150.0, 70.0, 0.11, 0.0);
     const beat = [thump, (0.0, 0.0, 0.07, 0.0), thump, (0.0, 0.0, 0.32, 0.0)];
     final List<(double, double, double, double)> notes = switch (name) {
-      'send' => [(350.0, 1000.0, 0.12, 0.0)],
       'receive' => [(660.0, 660.0, 0.12, 0.0), (880.0, 880.0, 0.12, 0.0), (660.0, 1100.0, 0.22, 0.0)],
       'like' => [(420.0, 700.0, 0.07, 0.0), (800.0, 1500.0, 0.1, 0.0)],
       'heart' => [...beat, ...beat],
@@ -257,6 +272,11 @@ class Sfx {
         samples.add((mixed * math.sin(math.pi * k) * 16000).round());
       }
     }
+    return wrap(samples);
+  }
+
+  static Uint8List wrap(List<int> samples) {
+    const rate = 22050;
     final data = ByteData(44 + samples.length * 2);
     void text(int at, String value) {
       for (var i = 0; i < value.length; i++) {
@@ -1294,6 +1314,511 @@ class _SearchPageState extends State<SearchPage> {
   }
 }
 
+const stickerColors = [Colors.white, Color(0xFFFFE234), Color(0xFFFF2D55), blue, Color(0xFF34C759), ink];
+
+// Draws a sticker on a 384x384 canvas: used for the live preview and the saved picture.
+void paintSticker(Canvas canvas, ui.Image image,
+    {required bool frame, required String text, required int color, required Offset at, required double size}) {
+  final source = Rect.fromLTWH(0, 0, image.width.toDouble(), image.height.toDouble());
+  final scale = math.min(352 / image.width, 352 / image.height);
+  final target = Rect.fromCenter(
+      center: const Offset(192, 192), width: image.width * scale, height: image.height * scale);
+  if (frame) {
+    final white = Paint()..colorFilter = const ColorFilter.mode(Colors.white, BlendMode.srcIn);
+    for (var i = 0; i < 24; i++) {
+      final angle = i * math.pi / 12;
+      canvas.drawImageRect(
+          image, source, target.shift(Offset(math.cos(angle) * 9, math.sin(angle) * 9)), white);
+    }
+  }
+  canvas.drawImageRect(image, source, target, Paint()..filterQuality = FilterQuality.medium);
+  if (text.isEmpty) return;
+  final edge = stickerColors[color] == ink ? Colors.white : ink;
+  for (final outline in [true, false]) {
+    final painter = TextPainter(
+      text: TextSpan(
+        text: text,
+        style: TextStyle(
+          fontSize: size,
+          fontWeight: FontWeight.w900,
+          color: outline ? null : stickerColors[color],
+          foreground: outline
+              ? (Paint()
+                ..style = PaintingStyle.stroke
+                ..strokeWidth = size / 6
+                ..strokeJoin = StrokeJoin.round
+                ..color = edge)
+              : null,
+        ),
+      ),
+      textAlign: TextAlign.center,
+      textDirection: TextDirection.rtl,
+    )..layout(maxWidth: 370);
+    painter.paint(canvas, Offset(at.dx * 384 - painter.width / 2, at.dy * 384 - painter.height / 2));
+  }
+}
+
+class StickerPainter extends CustomPainter {
+  StickerPainter(this.draw);
+  final void Function(Canvas) draw;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    canvas.scale(size.width / 384);
+    draw(canvas);
+  }
+
+  @override
+  bool shouldRepaint(StickerPainter old) => true;
+}
+
+Future<ui.Image> decodeImage(Uint8List bytes) async {
+  final codec = await ui.instantiateImageCodec(bytes);
+  return (await codec.getNextFrame()).image;
+}
+
+Future<Uint8List> pngOf(ui.Image image) async {
+  final data = await image.toByteData(format: ui.ImageByteFormat.png);
+  return data!.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes);
+}
+
+// Cuts away the empty (transparent) edges and shrinks to at most 360 pixels.
+Future<ui.Image> trimImage(ui.Image image) async {
+  final data = await image.toByteData(format: ui.ImageByteFormat.rawRgba);
+  var left = image.width, top = image.height, right = -1, bottom = -1;
+  for (var y = 0; y < image.height; y++) {
+    for (var x = 0; x < image.width; x++) {
+      if (data!.getUint8((y * image.width + x) * 4 + 3) > 20) {
+        if (x < left) left = x;
+        if (x > right) right = x;
+        if (y < top) top = y;
+        if (y > bottom) bottom = y;
+      }
+    }
+  }
+  if (right < left) throw 'ما لقيت إشي بالصورة';
+  final width = right - left + 1, height = bottom - top + 1;
+  final scale = math.min(1.0, 360 / math.max(width, height));
+  final w = math.max(1, (width * scale).round()), h = math.max(1, (height * scale).round());
+  final recorder = ui.PictureRecorder();
+  Canvas(recorder).drawImageRect(
+      image,
+      Rect.fromLTWH(left.toDouble(), top.toDouble(), width.toDouble(), height.toDouble()),
+      Rect.fromLTWH(0, 0, w.toDouble(), h.toDouble()),
+      Paint()..filterQuality = FilterQuality.medium);
+  return recorder.endRecording().toImage(w, h);
+}
+
+class Draft {
+  Draft(this.data, this.send);
+  final Map<String, dynamic> data;
+  final bool send;
+}
+
+class StickerEditor extends StatefulWidget {
+  const StickerEditor(this.picture, {super.key, this.saved});
+  final Uint8List picture;
+  final Map<String, dynamic>? saved;
+
+  @override
+  State<StickerEditor> createState() => _StickerEditorState();
+}
+
+class _StickerEditorState extends State<StickerEditor> {
+  final words = TextEditingController();
+  ui.Image? image;
+  ui.Image? original;
+  bool frame = true;
+  bool busy = false;
+  int color = 0;
+  double size = 52;
+  Offset at = const Offset(0.5, 0.84);
+
+  @override
+  void initState() {
+    super.initState();
+    final saved = widget.saved;
+    if (saved != null) {
+      words.text = '${saved['text'] ?? ''}';
+      // A sticker saved without its original already has its frame drawn.
+      frame = saved['frame'] == true;
+      color = (saved['color'] as num?)?.toInt() ?? 0;
+      size = (saved['size'] as num?)?.toDouble() ?? 52;
+      at = Offset((saved['x'] as num?)?.toDouble() ?? 0.5, (saved['y'] as num?)?.toDouble() ?? 0.84);
+    }
+    load();
+  }
+
+  @override
+  void dispose() {
+    words.dispose();
+    super.dispose();
+  }
+
+  void show(String text) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(text)));
+  }
+
+  Future<void> load() async {
+    try {
+      final loaded = await trimImage(await decodeImage(widget.picture));
+      if (mounted) setState(() => image = loaded);
+    } catch (e) {
+      show('ما زبطت الصورة: $e');
+    }
+  }
+
+  Future<void> removeBackground() async {
+    final before = image;
+    if (before == null) return;
+    setState(() => busy = true);
+    final segmenter = SubjectSegmenter(
+      options: SubjectSegmenterOptions(
+        enableForegroundBitmap: true,
+        enableForegroundConfidenceMask: false,
+        enableMultipleSubjects:
+            SubjectResultOptions(enableConfidenceMask: false, enableSubjectBitmap: false),
+      ),
+    );
+    try {
+      final dir = await getTemporaryDirectory();
+      final file = File('${dir.path}/cut.png');
+      await file.writeAsBytes(await pngOf(before));
+      final result = await segmenter.processImage(InputImage.fromFilePath(file.path));
+      final cut = await trimImage(await decodeImage(result.foregroundBitmap!));
+      if (mounted) {
+        setState(() {
+          original = before;
+          image = cut;
+          frame = true;
+        });
+      }
+    } catch (_) {
+      show('ما قدرت أشيل الخلفية. أول مرة بدها نت ودقيقة، جرّب كمان مرة ⏳');
+    }
+    try {
+      await segmenter.close();
+    } catch (_) {}
+    if (mounted) setState(() => busy = false);
+  }
+
+  void draw(Canvas canvas, ui.Image picture) => paintSticker(canvas, picture,
+      frame: frame, text: words.text.trim(), color: color, at: at, size: size);
+
+  Future<void> done(bool send) async {
+    final picture = image;
+    if (picture == null || busy) return;
+    setState(() => busy = true);
+    try {
+      var png = Uint8List(0);
+      for (final side in [384, 300, 220]) {
+        final recorder = ui.PictureRecorder();
+        final canvas = Canvas(recorder)..scale(side / 384);
+        draw(canvas, picture);
+        png = await pngOf(await recorder.endRecording().toImage(side, side));
+        if (png.length <= 500000) break;
+      }
+      final base = await pngOf(picture);
+      final keep = png.length + base.length < 900000;
+      if (!mounted) return;
+      Navigator.pop(
+          context,
+          Draft({
+            'data': Blob(png),
+            if (keep) 'base': Blob(base),
+            if (keep) 'text': words.text.trim(),
+            if (keep) 'frame': frame,
+            'color': color,
+            'size': size,
+            'x': at.dx,
+            'y': at.dy,
+          }, send));
+    } catch (e) {
+      show('ما زبط الملصق: $e');
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final picture = image;
+    return Scaffold(
+      appBar: AppBar(title: const Text('زبّط الملصق ✂️')),
+      body: SafeArea(
+        child: ListView(
+          padding: const EdgeInsets.all(16),
+          children: [
+            Center(
+              child: SizedBox(
+                width: 300,
+                height: 300,
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                      color: const Color(0xFFB9C2CC), borderRadius: BorderRadius.circular(20)),
+                  child: picture == null
+                      ? const Center(child: CircularProgressIndicator())
+                      : GestureDetector(
+                          onPanUpdate: (d) => setState(() => at = Offset(
+                              (at.dx + d.delta.dx / 300).clamp(0.0, 1.0),
+                              (at.dy + d.delta.dy / 300).clamp(0.0, 1.0))),
+                          child: CustomPaint(
+                              painter: StickerPainter((canvas) => draw(canvas, picture))),
+                        ),
+                ),
+              ),
+            ),
+            const SizedBox(height: 12),
+            Wrap(
+              spacing: 8,
+              alignment: WrapAlignment.center,
+              children: [
+                FilledButton.tonalIcon(
+                  onPressed: busy ? null : removeBackground,
+                  icon: const Icon(Icons.auto_fix_high),
+                  label: Text(busy ? 'لحظة...' : 'شيل الخلفية'),
+                ),
+                if (original != null)
+                  TextButton(
+                      onPressed: () => setState(() {
+                            image = original;
+                            original = null;
+                          }),
+                      child: const Text('رجّع الخلفية')),
+                FilterChip(
+                  label: const Text('إطار أبيض'),
+                  selected: frame,
+                  onSelected: (v) => setState(() => frame = v),
+                ),
+              ],
+            ),
+            const SizedBox(height: 8),
+            TextField(
+              controller: words,
+              maxLength: 30,
+              onChanged: (_) => setState(() {}),
+              decoration: const InputDecoration(
+                  labelText: 'اكتب عالملصق (واسحب الكتابة بإصبعك)', filled: true, fillColor: surface),
+            ),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+              children: [
+                for (var i = 0; i < stickerColors.length; i++)
+                  GestureDetector(
+                    onTap: () => setState(() => color = i),
+                    child: CircleAvatar(
+                      radius: color == i ? 20 : 15,
+                      backgroundColor: grey,
+                      child: CircleAvatar(
+                          radius: color == i ? 17 : 13, backgroundColor: stickerColors[i]),
+                    ),
+                  ),
+              ],
+            ),
+            Slider(value: size, min: 28, max: 90, onChanged: (v) => setState(() => size = v)),
+            FilledButton.icon(
+              onPressed: busy || picture == null ? null : () => done(true),
+              icon: const Icon(Icons.send_rounded),
+              label: const Text('احفظ وابعت'),
+            ),
+            TextButton(
+              onPressed: busy || picture == null ? null : () => done(false),
+              child: const Text('احفظ بس'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class ClipMaker extends StatefulWidget {
+  const ClipMaker({super.key});
+
+  @override
+  State<ClipMaker> createState() => _ClipMakerState();
+}
+
+class _ClipMakerState extends State<ClipMaker> {
+  final title = TextEditingController();
+  final recorder = AudioRecorder();
+  final player = AudioPlayer();
+  Uint8List? audio;
+  Uint8List? picture;
+  String ext = 'm4a';
+  bool recording = false;
+  Timer? limit;
+
+  @override
+  void dispose() {
+    limit?.cancel();
+    title.dispose();
+    recorder.dispose();
+    player.dispose();
+    super.dispose();
+  }
+
+  void show(String text) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(text)));
+  }
+
+  Future<void> record() async {
+    try {
+      if (recording) {
+        limit?.cancel();
+        final path = await recorder.stop();
+        final bytes = path == null ? null : await File(path).readAsBytes();
+        if (mounted) {
+          setState(() {
+            recording = false;
+            audio = bytes;
+            ext = 'm4a';
+          });
+        }
+        return;
+      }
+      if (!await recorder.hasPermission()) return show('اسمحلي بالمايك 🎤');
+      await player.stop();
+      final dir = await getTemporaryDirectory();
+      await recorder.start(
+        const RecordConfig(
+            encoder: AudioEncoder.aacLc, bitRate: 64000, sampleRate: 44100, numChannels: 1),
+        path: '${dir.path}/maker.m4a',
+      );
+      if (!mounted) return;
+      setState(() => recording = true);
+      limit = Timer(const Duration(seconds: 30), () {
+        if (recording) record();
+      });
+    } catch (e) {
+      show('ما زبط التسجيل: $e');
+    }
+  }
+
+  Future<void> pickAudio() async {
+    try {
+      final file = await openFile(acceptedTypeGroups: [
+        XTypeGroup(label: 'audio', mimeTypes: ['audio/*', 'video/mpeg', 'video/mp4'])
+      ]);
+      if (file == null) return;
+      final bytes = await file.readAsBytes();
+      if (bytes.length > 600000) return show('المقطع طويل كتير، خليه أقل من 600 كيلو ✂️');
+      final dot = file.name.lastIndexOf('.');
+      var kind = dot < 0 ? 'mp3' : file.name.substring(dot + 1).toLowerCase();
+      if (kind == 'mpeg') kind = 'mp3';
+      if (title.text.isEmpty && dot > 0) title.text = file.name.substring(0, dot);
+      if (mounted) {
+        setState(() {
+          audio = bytes;
+          ext = kind;
+        });
+      }
+    } catch (e) {
+      show('ما زبط الملف: $e');
+    }
+  }
+
+  Future<void> pickPicture() async {
+    try {
+      final picked = await ImagePicker().pickImage(
+          source: ImageSource.gallery, maxWidth: 200, maxHeight: 200, imageQuality: 70);
+      if (picked == null) return;
+      final bytes = await picked.readAsBytes();
+      if (bytes.length > 200000) return show('الصورة كبيرة، جرّب غيرها 🐘');
+      if (mounted) setState(() => picture = bytes);
+    } catch (e) {
+      show('ما زبطت الصورة: $e');
+    }
+  }
+
+  Future<void> preview() async {
+    final bytes = audio;
+    if (bytes == null) return;
+    try {
+      final dir = await getTemporaryDirectory();
+      final file = File('${dir.path}/maker_preview.$ext');
+      await file.writeAsBytes(bytes);
+      await player.stop();
+      await player.play(DeviceFileSource(file.path));
+    } catch (e) {
+      show('ما اشتغل الصوت: $e');
+    }
+  }
+
+  void done(bool send) {
+    final bytes = audio;
+    if (bytes == null || recording) return show('سجّل أو اختار صوت أول 🎤');
+    if (title.text.trim().isEmpty) return show('سمّيه بإشي 😄');
+    final image = picture;
+    Navigator.pop(
+        context,
+        Draft({
+          'audio': Blob(bytes),
+          'ext': ext,
+          'title': title.text.trim(),
+          if (image != null) 'image': Blob(image),
+        }, send));
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final image = picture;
+    return Scaffold(
+      appBar: AppBar(title: const Text('اعمل صوت مضحك 🗣️')),
+      body: SafeArea(
+        child: ListView(
+          padding: const EdgeInsets.all(20),
+          children: [
+            Center(
+              child: GestureDetector(
+                onTap: pickPicture,
+                child: CircleAvatar(
+                  radius: 55,
+                  backgroundColor: surface,
+                  backgroundImage: image == null ? null : MemoryImage(image),
+                  child: image == null
+                      ? const Icon(Icons.add_a_photo, size: 40, color: blue)
+                      : null,
+                ),
+              ),
+            ),
+            const SizedBox(height: 16),
+            TextField(
+              controller: title,
+              maxLength: 30,
+              decoration:
+                  const InputDecoration(labelText: 'اسم الصوت', filled: true, fillColor: surface),
+            ),
+            FilledButton.tonalIcon(
+              onPressed: record,
+              icon: Icon(recording ? Icons.stop_circle : Icons.mic),
+              label: Text(recording ? 'وقّف التسجيل (لحد 30 ثانية)' : 'سجّل بصوتك'),
+            ),
+            FilledButton.tonalIcon(
+              onPressed: recording ? null : pickAudio,
+              icon: const Icon(Icons.audio_file),
+              label: const Text('اختار ملف من التلفون'),
+            ),
+            if (audio != null && !recording)
+              TextButton.icon(
+                  onPressed: preview,
+                  icon: const Icon(Icons.play_arrow),
+                  label: const Text('اسمعه')),
+            const SizedBox(height: 16),
+            FilledButton.icon(
+              onPressed: () => done(true),
+              icon: const Icon(Icons.send_rounded),
+              label: const Text('احفظ وابعت'),
+            ),
+            TextButton(onPressed: () => done(false), child: const Text('احفظ بس')),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
 class ChatRoom extends StatefulWidget {
   const ChatRoom({super.key, required this.contact, required this.uid, this.cleared});
   final Contact contact;
@@ -1444,23 +1969,28 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
     return Text(face(clip), style: TextStyle(fontSize: size * 0.75));
   }
 
-  Future<void> playClip(String id, String clip) async {
-    if (!clip.startsWith('clips/')) return Sfx.play(clip);
+  Future<void> playBytes(String id, List<int> bytes, String ext) async {
     try {
       await player.stop();
       if (playing == id) {
         setState(() => playing = null);
         return;
       }
-      final data = await rootBundle.load(clip);
       final dir = await getTemporaryDirectory();
-      final file = File('${dir.path}/play_$id${clip.substring(clip.lastIndexOf('.'))}');
-      await file.writeAsBytes(data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes));
+      final file = File('${dir.path}/play_$id.$ext');
+      await file.writeAsBytes(bytes);
       await player.play(DeviceFileSource(file.path));
       if (mounted) setState(() => playing = id);
     } catch (e) {
       show('ما اشتغل الصوت: $e');
     }
+  }
+
+  Future<void> playClip(String id, String clip) async {
+    if (!clip.startsWith('clips/')) return Sfx.play(clip);
+    final data = await rootBundle.load(clip);
+    await playBytes(id, data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes),
+        clip.substring(clip.lastIndexOf('.') + 1));
   }
 
   Future<void> sendPhoto(ImageSource source) async {
@@ -1494,23 +2024,89 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
 
   late final myStickers = db.collection('users').doc(me).collection('stickers');
 
-  Future<void> addSticker() async {
+  Future<void> editSticker(Uint8List picture,
+      {Map<String, dynamic>? saved, DocumentReference<Map<String, dynamic>>? ref}) async {
+    final draft = await Navigator.push<Draft>(
+        context, MaterialPageRoute(builder: (_) => StickerEditor(picture, saved: saved)));
+    if (draft == null || !mounted) return;
     try {
-      final picked = await ImagePicker().pickImage(
-          source: ImageSource.gallery, maxWidth: 384, maxHeight: 384, imageQuality: 70);
-      if (picked == null) return;
-      final bytes = await picked.readAsBytes();
-      if (bytes.length > 500000) return show('الملصق تقيل كتير 🐘');
-      await myStickers.add({'data': Blob(bytes)});
-      show('انضاف لملصقاتك 🤩');
+      unawaited((ref ?? myStickers.doc())
+          .set(draft.data)
+          .catchError((_) => show('ما انحفظ الملصق، تأكد من الرولز')));
+      if (draft.send) {
+        await deliver(
+            '🤪 ملصق', {'text': '', 'sticker': 'custom', 'image': draft.data['data'] as Blob});
+      } else {
+        show('انحفظ بملصقاتك 🤩');
+      }
     } catch (e) {
       show('ما زبط الملصق: $e');
     }
   }
 
+  Future<void> addSticker() async {
+    try {
+      final picked = await ImagePicker().pickImage(
+          source: ImageSource.gallery, maxWidth: 720, maxHeight: 720, imageQuality: 90);
+      if (picked == null) return;
+      await editSticker(await picked.readAsBytes());
+    } catch (e) {
+      show('ما زبطت الصورة: $e');
+    }
+  }
+
+  void manage(QueryDocumentSnapshot<Map<String, dynamic>> d) {
+    final data = d.data();
+    showModalBottomSheet<void>(
+      context: context,
+      builder: (sheet) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (data['audio'] == null)
+              ListTile(
+                leading: const Icon(Icons.edit, color: blue),
+                title: const Text('تعديل'),
+                onTap: () {
+                  Navigator.pop(sheet);
+                  final base = data['base'] as Blob?;
+                  editSticker((base ?? data['data'] as Blob).bytes,
+                      saved: base == null ? {} : data, ref: d.reference);
+                },
+              ),
+            ListTile(
+              leading: const Icon(Icons.delete, color: Colors.red),
+              title: const Text('حذف'),
+              onTap: () {
+                Navigator.pop(sheet);
+                d.reference.delete();
+              },
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Future<void> keep(Map<String, dynamic> m) async {
+    try {
+      await myStickers.add(m['clip'] != null
+          ? {
+              'audio': m['audio'],
+              'ext': m['ext'],
+              'title': m['title'],
+              if (m['image'] != null) 'image': m['image'],
+            }
+          : {'data': m['image']});
+      show('انضاف للمفضلة ⭐');
+    } on FirebaseException catch (e) {
+      show('ما زبط: ${e.code}');
+    }
+  }
+
   void pickSticker() {
     final all = [...Media.inside('stickers', Media.pictures), ...stickers];
-    final added = myStickers.limit(60).snapshots();
+    final added = myStickers.limit(100).snapshots();
     showModalBottomSheet<void>(
       context: context,
       builder: (sheet) => SafeArea(
@@ -1529,23 +2125,27 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
                   mainAxisAlignment: MainAxisAlignment.center,
                   children: [
                     Icon(Icons.add_photo_alternate, size: 48, color: blue),
-                    Text('ضيف ملصق'),
+                    Text('اعمل ملصق'),
                   ],
                 ),
               ),
               for (final d in snap.data?.docs ?? const <QueryDocumentSnapshot<Map<String, dynamic>>>[])
-                InkWell(
-                  onTap: () {
-                    Navigator.pop(sheet);
-                    deliver('🤪 ملصق',
-                        {'text': '', 'sticker': 'custom', 'image': d.data()['data'] as Blob});
-                  },
-                  onLongPress: () => d.reference.delete(),
-                  child: Padding(
-                    padding: const EdgeInsets.all(6),
-                    child: Image.memory((d.data()['data'] as Blob).bytes),
+                if (d.data()['data'] != null)
+                  InkWell(
+                    onTap: () {
+                      Navigator.pop(sheet);
+                      deliver('🤪 ملصق',
+                          {'text': '', 'sticker': 'custom', 'image': d.data()['data'] as Blob});
+                    },
+                    onLongPress: () {
+                      Navigator.pop(sheet);
+                      manage(d);
+                    },
+                    child: Padding(
+                      padding: const EdgeInsets.all(6),
+                      child: Image.memory((d.data()['data'] as Blob).bytes),
+                    ),
                   ),
-                ),
               for (final sticker in all)
                 InkWell(
                   onTap: () {
@@ -1561,36 +2161,87 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
     );
   }
 
+  Future<void> sendOwnClip(Map<String, dynamic> data) => deliver('🗣️ 😜', {
+        'text': '',
+        'clip': 'custom',
+        'audio': data['audio'],
+        'ext': data['ext'],
+        'title': data['title'],
+        if (data['image'] != null) 'image': data['image'],
+      });
+
+  Future<void> makeClip() async {
+    final draft = await Navigator.push<Draft>(
+        context, MaterialPageRoute(builder: (_) => const ClipMaker()));
+    if (draft == null || !mounted) return;
+    unawaited(myStickers
+        .add(draft.data)
+        .then<void>((_) {})
+        .catchError((_) => show('ما انحفظ الصوت، تأكد من الرولز')));
+    if (draft.send) await sendOwnClip(draft.data);
+  }
+
+  Widget squarePicture(Blob picture, double size) => ClipRRect(
+        borderRadius: BorderRadius.circular(size / 4),
+        child: Image.memory(picture.bytes,
+            width: size, height: size, fit: BoxFit.cover, gaplessPlayback: true),
+      );
+
   void pickClip() {
     final own = Media.inside('clips', Media.audio);
     final all = own.isEmpty ? ['laugh', 'kiss', 'heart'] : own;
+    final added = myStickers.limit(100).snapshots();
     showModalBottomSheet<void>(
       context: context,
       builder: (sheet) => SafeArea(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Flexible(
-              child: ListView(
-                shrinkWrap: true,
-                padding: const EdgeInsets.symmetric(vertical: 8),
-                children: [
-                  for (final clip in all)
-                    ListTile(
-                      leading: clipIcon(clip, 44),
-                      title: Text(clipName(clip)),
-                      trailing: IconButton(
-                          onPressed: () => Sfx.play(clip),
-                          icon: const Icon(Icons.play_arrow, color: blue)),
-                      onTap: () {
-                        Navigator.pop(sheet);
-                        deliver('🗣️ 😜', {'text': '', 'clip': clip});
-                      },
-                    ),
-                ],
+        child: StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
+          stream: added,
+          builder: (context, snap) => ListView(
+            shrinkWrap: true,
+            padding: const EdgeInsets.symmetric(vertical: 8),
+            children: [
+              ListTile(
+                leading: const Icon(Icons.add_circle, size: 40, color: blue),
+                title: const Text('اعمل صوت جديد'),
+                onTap: () {
+                  Navigator.pop(sheet);
+                  makeClip();
+                },
               ),
-            ),
-          ],
+              for (final d in snap.data?.docs ?? const <QueryDocumentSnapshot<Map<String, dynamic>>>[])
+                if (d.data()['audio'] != null)
+                  ListTile(
+                    leading: d.data()['image'] != null
+                        ? squarePicture(d.data()['image'] as Blob, 44)
+                        : Text(face(d.id), style: const TextStyle(fontSize: 32)),
+                    title: Text('${d.data()['title']}'),
+                    trailing: IconButton(
+                        onPressed: () => playBytes(
+                            d.id, (d.data()['audio'] as Blob).bytes, '${d.data()['ext']}'),
+                        icon: const Icon(Icons.play_arrow, color: blue)),
+                    onLongPress: () {
+                      Navigator.pop(sheet);
+                      manage(d);
+                    },
+                    onTap: () {
+                      Navigator.pop(sheet);
+                      sendOwnClip(d.data());
+                    },
+                  ),
+              for (final clip in all)
+                ListTile(
+                  leading: clipIcon(clip, 44),
+                  title: Text(clipName(clip)),
+                  trailing: IconButton(
+                      onPressed: () => Sfx.play(clip),
+                      icon: const Icon(Icons.play_arrow, color: blue)),
+                  onTap: () {
+                    Navigator.pop(sheet);
+                    deliver('🗣️ 😜', {'text': '', 'clip': clip});
+                  },
+                ),
+            ],
+          ),
         ),
       ),
     );
@@ -1774,6 +2425,24 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
                 setState(() => replying = m);
               },
             ),
+            if (m['clip'] == 'custom' || m['sticker'] == 'custom')
+              ListTile(
+                leading: const Icon(Icons.star, color: Colors.amber),
+                title: const Text('ضيفه للمفضلة'),
+                onTap: () {
+                  Navigator.pop(sheet);
+                  keep(m);
+                },
+              ),
+            if (m['image'] != null && m['clip'] == null)
+              ListTile(
+                leading: const Icon(Icons.content_cut),
+                title: Text(m['sticker'] != null ? 'عدّل عليه' : 'اعملها ملصق'),
+                onTap: () {
+                  Navigator.pop(sheet);
+                  editSticker((m['image'] as Blob).bytes, saved: {});
+                },
+              ),
             if (m['from'] == me && m['read'] != true)
               ListTile(
                 leading: const Icon(Icons.delete, color: Colors.red),
@@ -1855,7 +2524,7 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
                         style: TextStyle(fontSize: 13, color: color.withAlpha(190)),
                       ),
                     ),
-                  if (image != null && sticker == null)
+                  if (image != null && sticker == null && clip == null)
                     GestureDetector(
                       onTap: () => Navigator.push(
                         context,
@@ -1874,23 +2543,30 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
                         child: Image.memory(image.bytes, width: 240, gaplessPlayback: true),
                       ),
                     )
-                  else if (image != null)
+                  else if (image != null && clip == null)
                     Image.memory(image.bytes, width: 150, gaplessPlayback: true)
                   else if (sticker != null)
                     stickerFace(sticker)
                   else if (clip != null)
                     InkWell(
-                      onTap: () => playClip(id, clip),
+                      onTap: () => clip == 'custom'
+                          ? playBytes(id, audio!.bytes, '${m['ext']}')
+                          : playClip(id, clip),
                       child: Row(
                         mainAxisSize: MainAxisSize.min,
                         children: [
                           Icon(playing == id ? Icons.stop_circle : Icons.play_circle_fill,
                               size: 36, color: color),
                           const SizedBox(width: 8),
-                          clipIcon(clip, 44),
+                          if (clip != 'custom')
+                            clipIcon(clip, 44)
+                          else if (image != null)
+                            squarePicture(image, 44)
+                          else
+                            Text(face(id), style: const TextStyle(fontSize: 32)),
                           const SizedBox(width: 8),
                           Flexible(
-                              child: Text(clipName(clip),
+                              child: Text(clip == 'custom' ? '${m['title']}' : clipName(clip),
                                   style: TextStyle(fontSize: 16, color: color))),
                         ],
                       ),
