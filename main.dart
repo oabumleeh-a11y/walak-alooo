@@ -26,6 +26,7 @@ Future<void> main() async {
       storageBucket: 'walak-alooo.firebasestorage.app',
     ),
   );
+  await Media.load();
   runApp(const WalakApp());
 }
 
@@ -161,14 +162,58 @@ class _AvatarState extends State<Avatar> {
   }
 }
 
+class Media {
+  static List<String> all = [];
+
+  static Future<void> load() async {
+    try {
+      final manifest = await AssetManifest.loadFromAssetBundle(rootBundle);
+      all = manifest.listAssets();
+    } catch (_) {}
+  }
+
+  static List<String> inside(String folder, List<String> types) => all
+      .where((a) => a.startsWith('$folder/') && types.any((t) => a.toLowerCase().endsWith(t)))
+      .toList();
+
+  static const audio = ['.mp3', '.m4a', '.wav', '.ogg', '.opus', '.aac'];
+  static const pictures = ['.png', '.jpg', '.jpeg', '.webp', '.gif'];
+
+  static String title(String path) {
+    final file = Uri.decodeFull(path).split('/').last;
+    final dot = file.lastIndexOf('.');
+    return dot > 0 ? file.substring(0, dot) : file;
+  }
+}
+
+const soundFor = {'👍': 'like', '❤️': 'heart', '😂': 'laugh', '😘': 'kiss'};
+
 class Sfx {
   static final player = AudioPlayer();
 
+  // A file in sounds/ wins; otherwise the sound is generated here.
   static Future<void> play(String name) async {
+    final wanted = {'receive': 'notify', 'ring': 'call'}[name] ?? name;
+    var asset = '';
+    if (name.startsWith('clips/')) {
+      asset = name;
+    } else {
+      for (final a in Media.inside('sounds', Media.audio)) {
+        if (Media.title(a).toLowerCase() == wanted) asset = a;
+      }
+    }
     try {
       final dir = await getTemporaryDirectory();
-      final file = File('${dir.path}/sfx_$name.wav');
-      if (!await file.exists()) await file.writeAsBytes(wav(name));
+      final File file;
+      if (asset.isEmpty) {
+        file = File('${dir.path}/sfx2_$name.wav');
+        await file.writeAsBytes(wav(name));
+      } else {
+        final ending = asset.substring(asset.lastIndexOf('.'));
+        file = File('${dir.path}/asset_${asset.hashCode}$ending');
+        final data = await rootBundle.load(asset);
+        await file.writeAsBytes(data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes));
+      }
       await player.stop();
       await player.play(DeviceFileSource(file.path));
     } catch (_) {}
@@ -176,20 +221,32 @@ class Sfx {
 
   static Uint8List wav(String name) {
     const rate = 22050;
-    final List<(double, double, double)> notes = switch (name) {
-      'send' => [(350.0, 1000.0, 0.12)],
-      'receive' => [(660.0, 660.0, 0.12), (880.0, 880.0, 0.12), (660.0, 1100.0, 0.22)],
-      'react' => [(300.0, 1300.0, 0.16), (1300.0, 450.0, 0.2)],
-      _ => [(520.0, 560.0, 0.35), (0.0, 0.0, 0.12), (520.0, 560.0, 0.35)],
+    // (start pitch, end pitch, seconds, noise amount)
+    const ha = (520.0, 360.0, 0.11, 0.12);
+    const gap = (0.0, 0.0, 0.06, 0.0);
+    const thump = (150.0, 70.0, 0.11, 0.0);
+    const beat = [thump, (0.0, 0.0, 0.07, 0.0), thump, (0.0, 0.0, 0.32, 0.0)];
+    final List<(double, double, double, double)> notes = switch (name) {
+      'send' => [(350.0, 1000.0, 0.12, 0.0)],
+      'receive' => [(660.0, 660.0, 0.12, 0.0), (880.0, 880.0, 0.12, 0.0), (660.0, 1100.0, 0.22, 0.0)],
+      'like' => [(420.0, 700.0, 0.07, 0.0), (800.0, 1500.0, 0.1, 0.0)],
+      'heart' => [...beat, ...beat],
+      'laugh' => [ha, gap, ha, gap, ha, gap, (480.0, 330.0, 0.11, 0.12), gap, (430.0, 280.0, 0.2, 0.12)],
+      'kiss' => [(700.0, 2600.0, 0.16, 0.25), (0.0, 0.0, 0.03, 0.0), (1800.0, 500.0, 0.05, 0.8)],
+      _ => [(520.0, 560.0, 0.35, 0.0), (0.0, 0.0, 0.12, 0.0), (520.0, 560.0, 0.35, 0.0)],
     };
+    final random = math.Random(7);
     final samples = <int>[];
     var phase = 0.0;
-    for (final (from, to, length) in notes) {
+    for (final (from, to, length, noise) in notes) {
       final count = (rate * length).round();
       for (var i = 0; i < count; i++) {
         final k = i / count;
         phase += 2 * math.pi * (from + (to - from) * k) / rate;
-        samples.add((math.sin(phase) * math.sin(math.pi * k) * 12000).round());
+        final tone =
+            (math.sin(phase) + 0.45 * math.sin(2 * phase) + 0.2 * math.sin(3 * phase)) / 1.4;
+        final mixed = from == 0 ? 0.0 : tone * (1 - noise) + (random.nextDouble() * 2 - 1) * noise;
+        samples.add((mixed * math.sin(math.pi * k) * 16000).round());
       }
     }
     final data = ByteData(44 + samples.length * 2);
@@ -443,6 +500,7 @@ class _GateState extends State<Gate> {
   final code = TextEditingController();
   bool ready = false;
   bool busy = true;
+  bool needCode = false;
   StreamSubscription<String>? refresh;
 
   @override
@@ -469,13 +527,19 @@ class _GateState extends State<Gate> {
       var user = FirebaseAuth.instance.currentUser!;
       final result = await user.getIdTokenResult();
       final login = '${result.claims!['auth_time']}';
-      final session =
-          await db.collection('sessions').doc(user.uid).collection('logins').doc(login).get();
-      if (session.exists) {
-        try {
-          await user.getIdToken(true);
-          await user.reload();
-        } catch (_) {}
+      final ref = db.collection('sessions').doc(user.uid).collection('logins').doc(login);
+      // A login already confirmed on this phone opens at once, from the local copy.
+      var cached = false;
+      try {
+        cached = (await ref.get(const GetOptions(source: Source.cache))).exists;
+      } catch (_) {}
+      if (cached || (await ref.get()).exists) {
+        if (!cached || !user.emailVerified) {
+          try {
+            await user.getIdToken(true);
+            await user.reload();
+          } catch (_) {}
+        }
         user = FirebaseAuth.instance.currentUser!;
         final email = user.email!.toLowerCase();
         final display = user.displayName ?? '';
@@ -491,10 +555,12 @@ class _GateState extends State<Gate> {
             .set({'uid': user.uid, 'name': name}).catchError((_) {}));
         ready = true;
         register(user.uid);
-      } else if (sendIfNeeded) {
-        await sendCode();
+      } else {
+        if (mounted) setState(() => needCode = true);
+        if (sendIfNeeded) await sendCode();
       }
     } on FirebaseException catch (e) {
+      needCode = true;
       show('ما زبط: ${e.code}');
     }
     if (mounted) setState(() => busy = false);
@@ -534,6 +600,7 @@ class _GateState extends State<Gate> {
   @override
   Widget build(BuildContext context) {
     if (ready) return const HomePage();
+    if (!needCode) return const Scaffold(body: Center(child: Logo()));
     final email = FirebaseAuth.instance.currentUser?.email ?? '';
     return Scaffold(
       body: Column(
@@ -1090,6 +1157,8 @@ class _ChatRoomState extends State<ChatRoom> {
   late final Stream<QuerySnapshot<Map<String, dynamic>>> stream;
   late final StreamSubscription<DocumentSnapshot<Map<String, dynamic>>> reading;
   late final StreamSubscription<void> finished;
+  late final StreamSubscription<QuerySnapshot<Map<String, dynamic>>> reacting;
+  Map<String, String?>? theirs;
   Map<String, dynamic>? replying;
   Timer? clock;
   bool recording = false;
@@ -1107,6 +1176,23 @@ class _ChatRoomState extends State<ChatRoom> {
     reading = mine.snapshots().listen((d) {
       if (((d.data()?['unread'] as num?) ?? 0) > 0) mine.update({'unread': 0});
     });
+    reacting = messages.orderBy('at', descending: true).limit(100).snapshots().listen((snap) {
+      final now = <String, String?>{
+        for (final d in snap.docs)
+          d.id: (d.data()['reactions'] as Map?)?[widget.uid] as String?
+      };
+      final before = theirs;
+      theirs = now;
+      if (before == null || !mounted) return;
+      for (final entry in now.entries) {
+        final emoji = entry.value;
+        if (emoji != null && before.containsKey(entry.key) && before[entry.key] != emoji) {
+          burst(context, emoji);
+          Sfx.play(soundFor[emoji] ?? 'like');
+          break;
+        }
+      }
+    }, onError: (_) {});
     finished = player.onPlayerComplete.listen((_) {
       if (mounted) setState(() => playing = null);
     });
@@ -1118,6 +1204,7 @@ class _ChatRoomState extends State<ChatRoom> {
     clock?.cancel();
     reading.cancel();
     finished.cancel();
+    reacting.cancel();
     recorder.dispose();
     player.dispose();
     input.dispose();
@@ -1129,8 +1216,133 @@ class _ChatRoomState extends State<ChatRoom> {
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(text)));
   }
 
-  String preview(Map<String, dynamic> m) =>
-      m['audio'] != null ? '🎤 رسالة صوتية' : '${m['text']}';
+  String preview(Map<String, dynamic> m) {
+    if (m['audio'] != null) return '🎤 رسالة صوتية';
+    if (m['image'] != null) return '📷 صورة';
+    if (m['sticker'] != null) return '🤪 ملصق';
+    if (m['clip'] != null) return '🔊 ${clipTitle('${m['clip']}')}';
+    return '${m['text']}';
+  }
+
+  static const stickers = [
+    '😂|متت ضحك',
+    '🙄|يا زلمة!',
+    '📞|ولك الووو',
+    '🏃|جاي جاي',
+    '😴|صحصح!',
+    '🫡|على راسي',
+    '☕|تعال عالقهوة',
+    '😤|مطنشني؟',
+  ];
+
+  String clipTitle(String clip) =>
+      {'laugh': 'ضحكة', 'kiss': 'بوسة', 'heart': 'دقات قلب'}[clip] ?? Media.title(clip);
+
+  Future<void> sendPhoto(ImageSource source) async {
+    try {
+      final picked = await ImagePicker()
+          .pickImage(source: source, maxWidth: 1080, maxHeight: 1080, imageQuality: 60);
+      if (picked == null) return;
+      final bytes = await picked.readAsBytes();
+      if (bytes.length > 700000) return show('الصورة تقيلة كتير 🐘');
+      await deliver('📷 صورة', {'text': '', 'image': Blob(bytes)});
+    } catch (e) {
+      show('ما زبطت الصورة: $e');
+    }
+  }
+
+  Widget stickerFace(String sticker) {
+    if (sticker.startsWith('stickers/')) {
+      return Image.asset(sticker,
+          width: 150, errorBuilder: (_, __, ___) => const Text('🤷 حدّث التطبيق'));
+    }
+    final parts = sticker.split('|');
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Text(parts.first, style: const TextStyle(fontSize: 70)),
+        Text(parts.last,
+            style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w900, color: blue)),
+      ],
+    );
+  }
+
+  void pickSticker() {
+    final all = [...Media.inside('stickers', Media.pictures), ...stickers];
+    showModalBottomSheet<void>(
+      context: context,
+      builder: (sheet) => SafeArea(
+        child: GridView.count(
+          crossAxisCount: 3,
+          padding: const EdgeInsets.all(12),
+          children: [
+            for (final sticker in all)
+              InkWell(
+                onTap: () {
+                  Navigator.pop(sheet);
+                  deliver('🤪 ملصق', {'text': '', 'sticker': sticker});
+                },
+                child: FittedBox(fit: BoxFit.scaleDown, child: stickerFace(sticker)),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  void pickClip() {
+    final all = [...Media.inside('clips', Media.audio), 'laugh', 'kiss', 'heart'];
+    showModalBottomSheet<void>(
+      context: context,
+      builder: (sheet) => SafeArea(
+        child: ListView(
+          shrinkWrap: true,
+          children: [
+            for (final clip in all)
+              ListTile(
+                leading: const Icon(Icons.volume_up, color: blue),
+                title: Text(clipTitle(clip)),
+                trailing: IconButton(
+                    onPressed: () => Sfx.play(clip), icon: const Icon(Icons.play_arrow)),
+                onTap: () {
+                  Navigator.pop(sheet);
+                  Sfx.play(clip);
+                  deliver('🔊 ${clipTitle(clip)}', {'text': '', 'clip': clip});
+                },
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  void attach() {
+    Widget item(BuildContext sheet, IconData icon, String label, VoidCallback action) {
+      return ListTile(
+        leading: Icon(icon, color: blue),
+        title: Text(label),
+        onTap: () {
+          Navigator.pop(sheet);
+          action();
+        },
+      );
+    }
+
+    showModalBottomSheet<void>(
+      context: context,
+      builder: (sheet) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            item(sheet, Icons.photo_camera, 'صوّر هلأ 📸', () => sendPhoto(ImageSource.camera)),
+            item(sheet, Icons.photo, 'من المعرض 🖼️', () => sendPhoto(ImageSource.gallery)),
+            item(sheet, Icons.emoji_emotions, 'ملصقات 🤪', pickSticker),
+            item(sheet, Icons.library_music, 'تسجيلات مضحكة 🔊', pickClip),
+          ],
+        ),
+      ),
+    );
+  }
 
   Future<void> deliver(String summary, Map<String, dynamic> content) async {
     final reply = replying;
@@ -1246,7 +1458,7 @@ class _ChatRoomState extends State<ChatRoom> {
                       react(id, e, current == e);
                       if (current != e) {
                         burst(context, e);
-                        Sfx.play('react');
+                        Sfx.play(soundFor[e]!);
                       }
                     },
                     child: CircleAvatar(
@@ -1275,6 +1487,9 @@ class _ChatRoomState extends State<ChatRoom> {
     final mine = m['from'] == me;
     final color = mine ? Colors.white : ink;
     final audio = m['audio'] as Blob?;
+    final image = m['image'] as Blob?;
+    final sticker = m['sticker'] as String?;
+    final clip = m['clip'] as String?;
     final reactions = (m['reactions'] as Map?)?.values.join(' ') ?? '';
     final secs = (m['secs'] as num?)?.toInt() ?? 0;
     return TweenAnimationBuilder<double>(
@@ -1298,7 +1513,7 @@ class _ChatRoomState extends State<ChatRoom> {
               margin: EdgeInsets.only(bottom: reactions.isEmpty ? 8 : 2),
               padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 11),
               decoration: BoxDecoration(
-                color: mine ? blue : surface,
+                color: sticker != null ? Colors.transparent : (mine ? blue : surface),
                 borderRadius: BorderRadius.circular(20),
               ),
               child: Column(
@@ -1319,7 +1534,42 @@ class _ChatRoomState extends State<ChatRoom> {
                         style: TextStyle(fontSize: 13, color: color.withAlpha(190)),
                       ),
                     ),
-                  if (audio != null)
+                  if (image != null)
+                    GestureDetector(
+                      onTap: () => Navigator.push(
+                        context,
+                        MaterialPageRoute(
+                          builder: (_) => Scaffold(
+                            backgroundColor: Colors.black,
+                            appBar: AppBar(
+                                backgroundColor: Colors.black, foregroundColor: Colors.white),
+                            body: Center(
+                                child: InteractiveViewer(child: Image.memory(image.bytes))),
+                          ),
+                        ),
+                      ),
+                      child: ClipRRect(
+                        borderRadius: BorderRadius.circular(12),
+                        child: Image.memory(image.bytes, width: 240, gaplessPlayback: true),
+                      ),
+                    )
+                  else if (sticker != null)
+                    stickerFace(sticker)
+                  else if (clip != null)
+                    InkWell(
+                      onTap: () => Sfx.play(clip),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(Icons.volume_up, size: 30, color: color),
+                          const SizedBox(width: 10),
+                          Flexible(
+                              child: Text(clipTitle(clip),
+                                  style: TextStyle(fontSize: 16, color: color))),
+                        ],
+                      ),
+                    )
+                  else if (audio != null)
                     InkWell(
                       onTap: () => play(id, audio),
                       child: Row(
@@ -1375,6 +1625,7 @@ class _ChatRoomState extends State<ChatRoom> {
     }
     return Row(
       children: [
+        IconButton(onPressed: attach, icon: const Icon(Icons.add_circle, color: blue)),
         IconButton(onPressed: startRecording, icon: const Icon(Icons.mic, color: blue)),
         Expanded(
           child: TextField(
