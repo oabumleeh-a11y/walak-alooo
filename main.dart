@@ -34,22 +34,17 @@ Future<void> main() async {
   runApp(const WalakApp());
 }
 
-const bg = Colors.white;
-const surface = Color(0xFFF0F2F5);
-const blue = Color(0xFF1890FF);
-const navy = Color(0xFF0E1C38);
-const navy2 = Color(0xFF1C2F55);
-const paper = Color(0xFFE9EFF9);
-const lightNavy = Color(0xFF3D5E99);
+const bg = Color(0xFFF7F9FC);
+const surface = Colors.white;
+const blue = Color(0xFF2196F3);
+const navy = Color(0xFF17324D);
+const navy2 = Color(0xFFEAF4FF);
+const paper = Color(0xFFF3F7FB);
+const lightNavy = Color(0xFFEAF4FF);
 const orange = Color(0xFFFF5722);
-const yellow = Color(0xFFFFB700);
-const ink = Color(0xFF122345);
-const grey = Color(0xFF65676B);
-const brand = LinearGradient(
-  colors: [orange, yellow],
-  begin: Alignment.topRight,
-  end: Alignment.bottomLeft,
-);
+const yellow = Color(0xFFFFC247);
+const ink = Color(0xFF20384D);
+const grey = Color(0xFF687887);
 
 class Contact {
   const Contact(this.name, this.last, this.time, this.unread, this.color, this.online, {this.uid});
@@ -78,16 +73,43 @@ class WalakApp extends StatelessWidget {
       title: 'ولك الووو',
       debugShowCheckedModeBanner: false,
       theme: ThemeData(
-        colorScheme: ColorScheme.fromSeed(seedColor: blue, primary: blue, surface: bg),
+        colorScheme: ColorScheme.fromSeed(
+          seedColor: blue,
+          primary: blue,
+          surface: Colors.white,
+          brightness: Brightness.light,
+        ),
         scaffoldBackgroundColor: bg,
         appBarTheme: const AppBarTheme(
-            backgroundColor: navy, foregroundColor: Colors.white, surfaceTintColor: navy),
-        navigationBarTheme: const NavigationBarThemeData(
-          backgroundColor: navy,
-          indicatorColor: orange,
-          height: 72,
-          labelTextStyle: WidgetStatePropertyAll(
-              TextStyle(color: Colors.white, fontSize: 12, fontWeight: FontWeight.w600)),
+          backgroundColor: Colors.white,
+          foregroundColor: navy,
+          surfaceTintColor: Colors.white,
+          elevation: 0,
+          scrolledUnderElevation: 0,
+          systemOverlayStyle: SystemUiOverlayStyle.dark,
+        ),
+        navigationBarTheme: NavigationBarThemeData(
+          backgroundColor: Colors.white,
+          indicatorColor: const Color(0xFFE4F2FF),
+          height: 68,
+          elevation: 2,
+          labelTextStyle: WidgetStateProperty.resolveWith<TextStyle>((states) {
+            final selected = states.contains(WidgetState.selected);
+            return TextStyle(
+              color: selected ? blue : grey,
+              fontSize: 11,
+              fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+            );
+          }),
+        ),
+        cardTheme: CardThemeData(
+          color: Colors.white,
+          elevation: 0,
+          margin: EdgeInsets.zero,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(16),
+            side: const BorderSide(color: Color(0xFFE8EEF5)),
+          ),
         ),
       ),
       builder: (context, child) =>
@@ -471,8 +493,10 @@ class _ProfilePageState extends State<ProfilePage> {
         if (oldRef != null && oldClaim?.data()?['uid'] == user.uid) {
           transaction.delete(oldRef);
         }
-        transaction.set(newRef, {'uid': user.uid});
-        transaction.set(mine, {'username': username}, SetOptions(merge: true));
+        if (old != username) {
+          transaction.set(newRef, {'uid': user.uid});
+          transaction.set(mine, {'username': username}, SetOptions(merge: true));
+        }
       });
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -698,26 +722,31 @@ class Header extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return AnnotatedRegion<SystemUiOverlayStyle>(
-      value: SystemUiOverlayStyle.light,
+      value: SystemUiOverlayStyle.dark,
       child: Container(
         decoration: const BoxDecoration(
-          gradient: LinearGradient(
-              colors: [navy2, navy], begin: Alignment.topCenter, end: Alignment.bottomCenter),
-          borderRadius: BorderRadius.vertical(bottom: Radius.circular(22)),
+          color: Colors.white,
+          border: Border(bottom: BorderSide(color: Color(0xFFE8EEF5))),
         ),
-        padding: EdgeInsets.fromLTRB(14, MediaQuery.of(context).padding.top + 10, 10, 10),
+        padding: EdgeInsets.fromLTRB(16, MediaQuery.of(context).padding.top + 8, 12, 8),
         child: Row(
           children: [
             ClipRRect(
               borderRadius: BorderRadius.circular(12),
-              child: Image.asset('icon.png', width: 46, height: 46),
+              child: Image.asset('icon.png', width: 42, height: 42),
             ),
             const SizedBox(width: 10),
             Expanded(
-              child: Text(title,
-                  maxLines: 2,
-                  style: const TextStyle(
-                      fontSize: 22, fontWeight: FontWeight.w800, color: Colors.white)),
+              child: Text(
+                title,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                  fontSize: 21,
+                  fontWeight: FontWeight.w700,
+                  color: navy,
+                ),
+              ),
             ),
             if (action != null) action!,
           ],
@@ -1119,11 +1148,26 @@ class _ActiveState extends State<Active> {
   }
 }
 
-String lastSeen(DateTime at) {
-  final now = DateTime.now();
-  final clock = '${at.hour}:${at.minute.toString().padLeft(2, '0')}';
-  final today = at.year == now.year && at.month == now.month && at.day == now.day;
-  return today ? 'آخر ظهور $clock' : 'آخر ظهور ${at.day}/${at.month} - $clock';
+String formatClock(DateTime at) {
+  final hour = at.hour % 12 == 0 ? 12 : at.hour % 12;
+  final minute = at.minute.toString().padLeft(2, '0');
+  final period = at.hour < 12 ? 'ص' : 'م';
+  return '$hour:$minute $period';
+}
+
+String activitySince(DateTime at) {
+  final difference = DateTime.now().difference(at);
+  final minutes = math.max(0, difference.inMinutes);
+  if (minutes < 1) return 'آخر نشاط منذ لحظات';
+  if (minutes == 1) return 'آخر نشاط منذ دقيقة';
+  if (minutes < 60) return 'آخر نشاط منذ $minutes دقائق';
+  final hours = difference.inHours;
+  if (hours == 1) return 'آخر نشاط منذ ساعة';
+  if (hours < 24) return 'آخر نشاط منذ $hours ساعات';
+  final days = difference.inDays;
+  if (days == 1) return 'آخر نشاط منذ يوم';
+  if (days < 7) return 'آخر نشاط منذ $days أيام';
+  return 'آخر نشاط بتاريخ ${at.day}/${at.month}';
 }
 
 Widget dotted(Widget picture, bool online) => Stack(
@@ -1301,11 +1345,11 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         selectedIndex: index,
         onDestinationSelected: (i) => setState(() => index = i),
         destinations: [
-          NavigationDestination(icon: tile('chat', 38), label: 'الدردشة'),
-          NavigationDestination(icon: tile('status', 38), label: 'الحالات'),
-          NavigationDestination(icon: tile('market', 38), label: 'السوق'),
-          NavigationDestination(icon: tile('reels', 38), label: 'ريلز'),
-          NavigationDestination(icon: tile('gear', 38), label: 'الإعدادات'),
+          NavigationDestination(icon: tile('chat', 24, grey), selectedIcon: tile('chat', 24, blue), label: 'الدردشة'),
+          NavigationDestination(icon: tile('status', 24, grey), selectedIcon: tile('status', 24, blue), label: 'الحالات'),
+          NavigationDestination(icon: tile('market', 24, grey), selectedIcon: tile('market', 24, blue), label: 'السوق'),
+          NavigationDestination(icon: tile('reels', 24, grey), selectedIcon: tile('reels', 24, blue), label: 'ريلز'),
+          NavigationDestination(icon: tile('gear', 24, grey), selectedIcon: tile('gear', 24, blue), label: 'الإعدادات'),
         ],
       ),
     );
@@ -2270,7 +2314,7 @@ class _StatusViewerState extends State<StatusViewer> with SingleTickerProviderSt
 
   String clockTime(Timestamp? at) {
     final t = at?.toDate();
-    return t == null ? '' : '${t.hour}:${t.minute.toString().padLeft(2, '0')}';
+    return t == null ? '' : formatClock(t);
   }
 
   @override
@@ -2420,29 +2464,46 @@ class _StatusViewerState extends State<StatusViewer> with SingleTickerProviderSt
 // A button picture from the app identity.
 final _tiles = <String, Uint8List>{};
 
-Widget tile(String name, [double size = 36]) => Image.memory(
-    _tiles.putIfAbsent(name, () => base64Decode(tileData[name]!)),
-    width: size,
-    height: size,
-    gaplessPlayback: true,
-    filterQuality: FilterQuality.medium);
+IconData tileIcon(String name) => switch (name) {
+      'reels' => Icons.play_circle_outline,
+      'chat' => Icons.chat_bubble_outline,
+      'phone' => Icons.call_outlined,
+      'videocam' => Icons.videocam_outlined,
+      'mic' => Icons.mic_none,
+      'send' => Icons.send_outlined,
+      'sticker' => Icons.emoji_emotions_outlined,
+      'share' => Icons.share_outlined,
+      'camera' => Icons.photo_camera_outlined,
+      'clip' => Icons.attach_file,
+      'bell' => Icons.notifications_none,
+      'profile' => Icons.person_outline,
+      'search' => Icons.search,
+      'gear' => Icons.settings_outlined,
+      'gift' => Icons.card_giftcard,
+      'heart' => Icons.favorite_border,
+      'sounds' => Icons.music_note_outlined,
+      'reaction' => Icons.add_reaction_outlined,
+      'market' => Icons.storefront_outlined,
+      'status' => Icons.circle_outlined,
+      'plus' => Icons.add_circle_outline,
+      _ => Icons.circle_outlined,
+    };
+
+Widget tile(String name, [double size = 36, Color color = navy]) =>
+    Icon(tileIcon(name), size: size, color: color);
 
 Widget tileButton(String name, String label, VoidCallback onTap,
         [double size = 36, Color? caption]) =>
     Tooltip(
       message: label,
-      child: InkWell(
-        onTap: onTap,
-        borderRadius: BorderRadius.circular(size / 4),
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 3, vertical: 1),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              tile(name, size),
-              if (caption != null)
-                Text(label, style: TextStyle(fontSize: 10, height: 1.3, color: caption)),
-            ],
+      child: Material(
+        color: Colors.transparent,
+        child: InkWell(
+          onTap: onTap,
+          borderRadius: BorderRadius.circular(12),
+          child: Padding(
+            padding: const EdgeInsets.all(7),
+            child: tile(name, size, caption == Colors.white ? navy : blue),
           ),
         ),
       ),
@@ -2452,26 +2513,36 @@ Widget tileButton(String name, String label, VoidCallback onTap,
 void choose(BuildContext context, List<(String, String, VoidCallback)> items) {
   showModalBottomSheet<void>(
     context: context,
-    backgroundColor: navy,
+    backgroundColor: Colors.white,
+    shape: const RoundedRectangleBorder(
+      borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
+    ),
     builder: (sheet) => SafeArea(
       child: Padding(
-        padding: const EdgeInsets.symmetric(vertical: 20),
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 20),
         child: Row(
           mainAxisAlignment: MainAxisAlignment.spaceEvenly,
           children: [
             for (final (icon, label, action) in items)
-              InkWell(
-                onTap: () {
-                  Navigator.pop(sheet);
-                  action();
-                },
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    tile(icon, 72),
-                    const SizedBox(height: 8),
-                    Text(label, style: const TextStyle(color: Colors.white, fontSize: 15)),
-                  ],
+              Expanded(
+                child: InkWell(
+                  borderRadius: BorderRadius.circular(14),
+                  onTap: () {
+                    Navigator.pop(sheet);
+                    action();
+                  },
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 4),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        tile(icon, 34, blue),
+                        const SizedBox(height: 8),
+                        Text(label, textAlign: TextAlign.center,
+                            style: const TextStyle(color: navy, fontSize: 13)),
+                      ],
+                    ),
+                  ),
                 ),
               ),
           ],
@@ -2761,19 +2832,38 @@ class _ChatsPageState extends State<ChatsPage> {
         mainAxisSize: MainAxisSize.min,
         children: [
           IconButton(
+              tooltip: 'قبول الطلب',
               onPressed: () => answer(uid, true),
-              icon: const Icon(Icons.check_circle, color: Colors.greenAccent)),
+              icon: const Icon(Icons.check_circle_outline, color: Color(0xFF2EAD69))),
           IconButton(
+              tooltip: 'رفض الطلب',
               onPressed: () => answer(uid, false),
-              icon: const Icon(Icons.cancel, color: Colors.red)),
+              icon: const Icon(Icons.cancel_outlined, color: Color(0xFFD9534F))),
         ],
       );
-    } else if (unread > 0) {
-      trailing = CircleAvatar(
-        radius: 12,
-        backgroundColor: orange,
-        child: Text('$unread', style: const TextStyle(fontSize: 12, color: Colors.white)),
-      );
+    } else if (status == 'friend') {
+      final lastAt = (data['lastAt'] as Timestamp?)?.toDate();
+      if (lastAt != null || unread > 0) {
+        trailing = Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          crossAxisAlignment: CrossAxisAlignment.end,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (lastAt != null)
+              Text(formatClock(lastAt), style: const TextStyle(fontSize: 11, color: grey)),
+            if (unread > 0)
+              Padding(
+                padding: const EdgeInsets.only(top: 4),
+                child: CircleAvatar(
+                  radius: 11,
+                  backgroundColor: blue,
+                  child: Text('$unread',
+                      style: const TextStyle(fontSize: 11, color: Colors.white)),
+                ),
+              ),
+          ],
+        );
+      }
     }
 
     return ListTile(
@@ -2962,8 +3052,8 @@ class _SearchPageState extends State<SearchPage> {
           controller: query,
           autofocus: true,
           onChanged: typed,
-          style: const TextStyle(color: Colors.white),
-          cursorColor: Colors.white,
+          style: const TextStyle(color: navy),
+          cursorColor: blue,
           textDirection: mode == 'phone' ? TextDirection.ltr : TextDirection.rtl,
           keyboardType: mode == 'phone' ? TextInputType.phone : TextInputType.text,
           decoration: InputDecoration(
@@ -2974,7 +3064,7 @@ class _SearchPageState extends State<SearchPage> {
                     : mode == 'email'
                         ? 'البريد الإلكتروني'
                         : 'الاسم',
-            hintStyle: const TextStyle(color: Colors.white70),
+            hintStyle: const TextStyle(color: grey),
             border: InputBorder.none,
           ),
         ),
@@ -4517,9 +4607,14 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
   }
 
   Widget sendButton(IconData icon, VoidCallback onPressed) {
-    return Container(
-      decoration: const BoxDecoration(gradient: brand, shape: BoxShape.circle),
-      child: IconButton(onPressed: onPressed, icon: Icon(icon, color: Colors.white)),
+    return Material(
+      color: blue,
+      shape: const CircleBorder(),
+      child: IconButton(
+        tooltip: 'إرسال',
+        onPressed: onPressed,
+        icon: Icon(icon, color: Colors.white),
+      ),
     );
   }
 
@@ -4533,7 +4628,7 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
           Expanded(
             child: Text('🔴 طربنا يا فنان... 0:${seconds.toString().padLeft(2, '0')}',
                 textAlign: TextAlign.center,
-                style: const TextStyle(fontSize: 16, color: Colors.white)),
+                style: const TextStyle(fontSize: 16, color: navy)),
           ),
           sendButton(Icons.send_rounded, () => stopRecording(true)),
         ],
@@ -4559,13 +4654,22 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
             textInputAction: TextInputAction.send,
             onSubmitted: (_) => send(),
             decoration: InputDecoration(
-              hintText: 'انطق هالجوهرة 💎',
+              hintText: 'اكتب رسالة...',
+              hintStyle: const TextStyle(color: grey),
               filled: true,
-              fillColor: Colors.white,
-              contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+              fillColor: bg,
+              contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 11),
               border: OutlineInputBorder(
                 borderRadius: BorderRadius.circular(24),
-                borderSide: BorderSide.none,
+                borderSide: const BorderSide(color: Color(0xFFE4EAF1)),
+              ),
+              enabledBorder: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(24),
+                borderSide: const BorderSide(color: Color(0xFFE4EAF1)),
+              ),
+              focusedBorder: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(24),
+                borderSide: const BorderSide(color: blue, width: 1.2),
               ),
             ),
           ),
@@ -4575,18 +4679,11 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
             'clip',
             'إرفاق',
             () => choose(context, [
-                  ('camera', 'صورة', () => sendPhoto(ImageSource.gallery)),
-                  ('videocam', 'فيديو', () => sendVideo(ImageSource.gallery)),
+                  ('camera', 'صورة من المعرض', () => sendPhoto(ImageSource.gallery)),
+                  ('camera', 'التقاط صورة', () => sendPhoto(ImageSource.camera)),
+                  ('videocam', 'فيديو من المعرض', () => sendVideo(ImageSource.gallery)),
+                  ('videocam', 'تصوير فيديو', () => sendVideo(ImageSource.camera)),
                   ('clip', 'ملف', sendFile),
-                ]),
-            36,
-            Colors.white),
-        tileButton(
-            'camera',
-            'الكاميرا',
-            () => choose(context, [
-                  ('camera', 'صوّر صورة', () => sendPhoto(ImageSource.camera)),
-                  ('videocam', 'صوّر فيديو', () => sendVideo(ImageSource.camera)),
                 ]),
             36,
             Colors.white),
@@ -4618,11 +4715,11 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
                 controller: query,
                 autofocus: true,
                 onChanged: (_) => setState(() {}),
-                style: const TextStyle(color: Colors.white),
-                cursorColor: Colors.white,
+                style: const TextStyle(color: navy),
+                cursorColor: blue,
                 decoration: const InputDecoration(
                     hintText: 'دوّر بالمحادثة...',
-                    hintStyle: TextStyle(color: Colors.white70),
+                    hintStyle: TextStyle(color: grey),
                     border: InputBorder.none),
               ),
             )
@@ -4650,8 +4747,8 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
                             widget.uid,
                             builder: (context, online, seen) {
                               final note = online
-                                  ? 'نشط الآن 🟢'
-                                  : (seen != null ? lastSeen(seen) : bio);
+                                  ? 'نشط الآن'
+                                  : (seen != null ? activitySince(seen) : bio);
                               return Column(
                                 crossAxisAlignment: CrossAxisAlignment.start,
                                 children: [
@@ -4663,7 +4760,7 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
                                         maxLines: 1,
                                         overflow: TextOverflow.ellipsis,
                                         style: const TextStyle(
-                                            fontSize: 12, color: Colors.white70)),
+                                            fontSize: 12, color: grey)),
                                 ],
                               );
                             },
@@ -4759,9 +4856,13 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
                 ),
               ),
             Container(
-                color: navy,
-                padding: const EdgeInsets.fromLTRB(6, 8, 6, 6),
-                child: composer()),
+              decoration: const BoxDecoration(
+                color: Colors.white,
+                border: Border(top: BorderSide(color: Color(0xFFE8EEF5))),
+              ),
+              padding: const EdgeInsets.fromLTRB(8, 8, 8, 6),
+              child: composer(),
+            ),
           ],
         ),
       ),
