@@ -164,11 +164,19 @@ class _AvatarState extends State<Avatar> {
 
 class Media {
   static List<String> all = [];
+  static final names = <String, String>{};
 
   static Future<void> load() async {
     try {
       final manifest = await AssetManifest.loadFromAssetBundle(rootBundle);
       all = manifest.listAssets();
+    } catch (_) {}
+    // The build renames clips; this file keeps the names the files had.
+    try {
+      for (final line in const LineSplitter().convert(await rootBundle.loadString('clips/names.txt'))) {
+        final cut = line.indexOf('|');
+        if (cut > 0) names['clips/${line.substring(0, cut)}'] = line.substring(cut + 1).trim();
+      }
     } catch (_) {}
   }
 
@@ -346,6 +354,83 @@ class _ProfilePageState extends State<ProfilePage> {
   final user = FirebaseAuth.instance.currentUser!;
   bool busy = false;
 
+  late final mine = db.collection('users').doc(user.uid);
+  late final profile = mine.snapshots();
+
+  Future<void> changeName(Map<String, dynamic> data) async {
+    final messenger = ScaffoldMessenger.of(context);
+    void say(String text) => messenger.showSnackBar(SnackBar(content: Text(text)));
+    final at = data['nameAt'] as Timestamp?;
+    if (at != null) {
+      final left = at.toDate().add(const Duration(days: 14)).difference(DateTime.now());
+      if (!left.isNegative) {
+        return say('اسمك مش كل يوم يا فنان 😅 باقي ${left.inDays + 1} يوم');
+      }
+    }
+    final input = TextEditingController(text: '${data['name'] ?? ''}');
+    final name = await showDialog<String>(
+      context: context,
+      builder: (dialog) => AlertDialog(
+        title: const Text('اسمك الجديد ✏️'),
+        content: TextField(
+          controller: input,
+          autofocus: true,
+          maxLength: 30,
+          decoration: const InputDecoration(helperText: 'بتقدر تغيره مرة كل أسبوعين'),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(dialog), child: const Text('إلغاء')),
+          FilledButton(
+              onPressed: () => Navigator.pop(dialog, input.text.trim()), child: const Text('حفظ')),
+        ],
+      ),
+    );
+    if (name == null || name.isEmpty || name == data['name']) return;
+    try {
+      await mine.update(
+          {'name': name, 'search': searchKey(name), 'nameAt': FieldValue.serverTimestamp()});
+      await user.updateDisplayName(name);
+      await db.collection('emails').doc(user.email!.toLowerCase()).set({'uid': user.uid, 'name': name});
+      final friends = await mine.collection('friends').get();
+      for (final f in friends.docs) {
+        try {
+          await friendDoc(f.id, user.uid).update({'name': name});
+        } catch (_) {}
+      }
+      say('تشرفنا يا $name 🤝');
+    } on FirebaseException catch (e) {
+      say('ما زبط: ${e.code}');
+    }
+  }
+
+  Future<void> changeBio(String current) async {
+    final messenger = ScaffoldMessenger.of(context);
+    final input = TextEditingController(text: current);
+    final bio = await showDialog<String>(
+      context: context,
+      builder: (dialog) => AlertDialog(
+        title: const Text('شو بدك تكتب تحت اسمك؟ 📝'),
+        content: TextField(
+          controller: input,
+          autofocus: true,
+          maxLength: 80,
+          decoration: const InputDecoration(helperText: 'اتركها فاضية إذا ما بدك إشي'),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(dialog), child: const Text('إلغاء')),
+          FilledButton(
+              onPressed: () => Navigator.pop(dialog, input.text.trim()), child: const Text('حفظ')),
+        ],
+      ),
+    );
+    if (bio == null || bio == current) return;
+    try {
+      await mine.set({'bio': bio}, SetOptions(merge: true));
+    } on FirebaseException catch (e) {
+      messenger.showSnackBar(SnackBar(content: Text('ما زبط: ${e.code}')));
+    }
+  }
+
   Future<void> changePhoto() async {
     final messenger = ScaffoldMessenger.of(context);
     try {
@@ -389,9 +474,33 @@ class _ProfilePageState extends State<ProfilePage> {
             ),
           ),
           const SizedBox(height: 16),
-          Text(shown,
-              textAlign: TextAlign.center,
-              style: const TextStyle(fontSize: 26, fontWeight: FontWeight.bold)),
+          StreamBuilder<DocumentSnapshot<Map<String, dynamic>>>(
+            stream: profile,
+            builder: (context, snap) {
+              final data = snap.data?.data();
+              return Column(
+                children: [
+                  Text('${data?['name'] ?? shown}',
+                      textAlign: TextAlign.center,
+                      style: const TextStyle(fontSize: 26, fontWeight: FontWeight.bold)),
+                  if ('${data?['bio'] ?? ''}'.isNotEmpty)
+                    Text('${data!['bio']}',
+                        textAlign: TextAlign.center,
+                        style: const TextStyle(fontSize: 16, color: grey)),
+                  TextButton.icon(
+                    onPressed: data == null ? null : () => changeBio('${data['bio'] ?? ''}'),
+                    icon: const Icon(Icons.short_text, size: 18),
+                    label: const Text('الكتابة تحت اسمي'),
+                  ),
+                  TextButton.icon(
+                    onPressed: data == null ? null : () => changeName(data),
+                    icon: const Icon(Icons.edit, size: 18),
+                    label: const Text('غيّر اسمي'),
+                  ),
+                ],
+              );
+            },
+          ),
           Text(email, textAlign: TextAlign.center, style: const TextStyle(color: grey)),
           const SizedBox(height: 24),
           FilledButton.icon(
@@ -543,16 +652,20 @@ class _GateState extends State<Gate> {
         user = FirebaseAuth.instance.currentUser!;
         final email = user.email!.toLowerCase();
         final display = user.displayName ?? '';
-        final name = display.isEmpty ? email.split('@').first : display;
-        unawaited(db
-            .collection('users')
-            .doc(user.uid)
-            .set({'name': name, 'search': searchKey(name)}, SetOptions(merge: true))
-            .catchError((_) {}));
-        unawaited(db
-            .collection('emails')
-            .doc(email)
-            .set({'uid': user.uid, 'name': name}).catchError((_) {}));
+        final fallback = display.isEmpty ? email.split('@').first : display;
+        final uid = user.uid;
+        // Runs in the background so the app opens without waiting.
+        unawaited(() async {
+          try {
+            final me = db.collection('users').doc(uid);
+            var name = (await me.get()).data()?['name'] as String? ?? '';
+            if (name.isEmpty) {
+              name = fallback;
+              await me.set({'name': name, 'search': searchKey(name)}, SetOptions(merge: true));
+            }
+            await db.collection('emails').doc(email).set({'uid': uid, 'name': name});
+          } catch (_) {}
+        }());
         ready = true;
         register(user.uid);
       } else {
@@ -786,10 +899,31 @@ class _HomePageState extends State<HomePage> {
             ));
           }
         }
+        if (data['status'] == 'friend' && count > 0 && count != seen[d.id]) {
+          markDelivered(me, d.id);
+        }
         seen[d.id] = count;
       }
       first = false;
     }, onError: (_) {});
+  }
+
+  Future<void> markDelivered(String me, String other) async {
+    try {
+      final ids = [me, other]..sort();
+      final snap = await db
+          .collection('chats')
+          .doc(ids.join('_'))
+          .collection('messages')
+          .orderBy('at', descending: true)
+          .limit(30)
+          .get();
+      for (final m in snap.docs) {
+        if (m.data()['from'] == other && m.data()['got'] != true) {
+          await m.reference.update({'got': true});
+        }
+      }
+    } catch (_) {}
   }
 
   Future<void> savePhoto(DocumentSnapshot<Map<String, dynamic>> user) async {
@@ -1050,6 +1184,7 @@ class SearchPage extends StatefulWidget {
 class _SearchPageState extends State<SearchPage> {
   final me = FirebaseAuth.instance.currentUser!.uid;
   List<MapEntry<String, String>> results = [];
+  final bios = <String, String>{};
   String message = 'اكتب اسم صاحبك أو إيميله 🔎';
   Timer? wait;
   int latest = 0;
@@ -1087,6 +1222,9 @@ class _SearchPageState extends State<SearchPage> {
             .limit(20)
             .get();
         found = [for (final d in snap.docs) MapEntry(d.id, '${d.data()['name']}')];
+        for (final d in snap.docs) {
+          bios[d.id] = '${d.data()['bio'] ?? ''}';
+        }
       }
     } on FirebaseException catch (e) {
       note = 'ما زبط: ${e.code}';
@@ -1142,6 +1280,9 @@ class _SearchPageState extends State<SearchPage> {
                         Contact(r.value.isEmpty ? '؟' : r.value, '', '', 0, blue, false, uid: r.key),
                         radius: 24),
                     title: Text(r.value),
+                    subtitle: (bios[r.key] ?? '').isEmpty
+                        ? null
+                        : Text(bios[r.key]!, maxLines: 1, overflow: TextOverflow.ellipsis),
                     trailing: FilledButton(
                       onPressed: () => add(r.key, r.value),
                       child: const Text('إضافة'),
@@ -1165,13 +1306,14 @@ class ChatRoom extends StatefulWidget {
   State<ChatRoom> createState() => _ChatRoomState();
 }
 
-class _ChatRoomState extends State<ChatRoom> {
+class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
   static const emojis = ['👍', '❤️', '😂', '😘'];
   final input = TextEditingController();
   final me = FirebaseAuth.instance.currentUser!.uid;
   final recorder = AudioRecorder();
   final player = AudioPlayer();
   late final CollectionReference<Map<String, dynamic>> messages;
+  late final about = db.collection('users').doc(widget.uid).snapshots();
   late final Stream<QuerySnapshot<Map<String, dynamic>>> stream;
   late final StreamSubscription<DocumentSnapshot<Map<String, dynamic>>> reading;
   late final StreamSubscription<void> finished;
@@ -1187,9 +1329,13 @@ class _ChatRoomState extends State<ChatRoom> {
   void initState() {
     super.initState();
     ChatRoom.open = widget.uid;
+    WidgetsBinding.instance.addObserver(this);
     final ids = [me, widget.uid]..sort();
     messages = db.collection('chats').doc(ids.join('_')).collection('messages');
-    stream = messages.orderBy('at', descending: true).limit(100).snapshots();
+    stream = messages
+        .orderBy('at', descending: true)
+        .limit(100)
+        .snapshots(includeMetadataChanges: true);
     final mine = friendDoc(me, widget.uid);
     reading = mine.snapshots().listen((d) {
       if (((d.data()?['unread'] as num?) ?? 0) > 0) mine.update({'unread': 0});
@@ -1199,6 +1345,8 @@ class _ChatRoomState extends State<ChatRoom> {
         for (final d in snap.docs)
           d.id: (d.data()['reactions'] as Map?)?[widget.uid] as String?
       };
+      latestDocs = snap.docs;
+      markRead();
       final before = theirs;
       theirs = now;
       if (before == null || !mounted) return;
@@ -1216,8 +1364,28 @@ class _ChatRoomState extends State<ChatRoom> {
     });
   }
 
+  List<QueryDocumentSnapshot<Map<String, dynamic>>> latestDocs = [];
+  final marked = <String>{};
+
+  // Only while the chat is really on screen.
+  void markRead() {
+    final state = WidgetsBinding.instance.lifecycleState;
+    if (!mounted || (state != null && state != AppLifecycleState.resumed)) return;
+    for (final d in latestDocs) {
+      if (d.data()['from'] == widget.uid && d.data()['read'] != true && marked.add(d.id)) {
+        d.reference.update({'read': true, 'got': true}).catchError((_) {
+          marked.remove(d.id);
+        });
+      }
+    }
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) => markRead();
+
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     ChatRoom.open = null;
     clock?.cancel();
     reading.cancel();
@@ -1236,9 +1404,9 @@ class _ChatRoomState extends State<ChatRoom> {
 
   String preview(Map<String, dynamic> m) {
     if (m['audio'] != null) return '🎤 رسالة صوتية';
-    if (m['image'] != null) return '📷 صورة';
     if (m['sticker'] != null) return '🤪 ملصق';
-    if (m['clip'] != null) return '🔊 ${clipTitle('${m['clip']}')}';
+    if (m['image'] != null) return '📷 صورة';
+    if (m['clip'] != null) return '🗣️ 😜';
     return '${m['text']}';
   }
 
@@ -1253,8 +1421,15 @@ class _ChatRoomState extends State<ChatRoom> {
     '😤|مطنشني؟',
   ];
 
-  String clipTitle(String clip) =>
-      {'laugh': 'ضحكة', 'kiss': 'بوسة', 'heart': 'دقات قلب'}[clip] ?? Media.title(clip);
+  static const faces = ['🤪', '😜', '🤣', '🥸', '😝', '🤓', '😏', '🙃', '🤠', '🥴', '😎', '🤡'];
+
+  String face(String clip) =>
+      faces[clip.codeUnits.fold<int>(0, (a, b) => a + b) % faces.length];
+
+  String clipName(String clip) =>
+      Media.names[clip] ??
+      {'laugh': 'ضحكة', 'kiss': 'بوسة', 'heart': 'دقات قلب'}[clip] ??
+      Media.title(clip);
 
   Future<void> sendPhoto(ImageSource source) async {
     try {
@@ -1285,49 +1460,105 @@ class _ChatRoomState extends State<ChatRoom> {
     );
   }
 
+  late final myStickers = db.collection('users').doc(me).collection('stickers');
+
+  Future<void> addSticker() async {
+    try {
+      final picked = await ImagePicker().pickImage(
+          source: ImageSource.gallery, maxWidth: 384, maxHeight: 384, imageQuality: 70);
+      if (picked == null) return;
+      final bytes = await picked.readAsBytes();
+      if (bytes.length > 500000) return show('الملصق تقيل كتير 🐘');
+      await myStickers.add({'data': Blob(bytes)});
+      show('انضاف لملصقاتك 🤩');
+    } catch (e) {
+      show('ما زبط الملصق: $e');
+    }
+  }
+
   void pickSticker() {
     final all = [...Media.inside('stickers', Media.pictures), ...stickers];
+    final added = myStickers.limit(60).snapshots();
     showModalBottomSheet<void>(
       context: context,
       builder: (sheet) => SafeArea(
-        child: GridView.count(
-          crossAxisCount: 3,
-          padding: const EdgeInsets.all(12),
-          children: [
-            for (final sticker in all)
+        child: StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
+          stream: added,
+          builder: (context, snap) => GridView.count(
+            crossAxisCount: 3,
+            padding: const EdgeInsets.all(12),
+            children: [
               InkWell(
                 onTap: () {
                   Navigator.pop(sheet);
-                  deliver('🤪 ملصق', {'text': '', 'sticker': sticker});
+                  addSticker();
                 },
-                child: FittedBox(fit: BoxFit.scaleDown, child: stickerFace(sticker)),
+                child: const Column(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    Icon(Icons.add_photo_alternate, size: 48, color: blue),
+                    Text('ضيف ملصق'),
+                  ],
+                ),
               ),
-          ],
+              for (final d in snap.data?.docs ?? const <QueryDocumentSnapshot<Map<String, dynamic>>>[])
+                InkWell(
+                  onTap: () {
+                    Navigator.pop(sheet);
+                    deliver('🤪 ملصق',
+                        {'text': '', 'sticker': 'custom', 'image': d.data()['data'] as Blob});
+                  },
+                  onLongPress: () => d.reference.delete(),
+                  child: Padding(
+                    padding: const EdgeInsets.all(6),
+                    child: Image.memory((d.data()['data'] as Blob).bytes),
+                  ),
+                ),
+              for (final sticker in all)
+                InkWell(
+                  onTap: () {
+                    Navigator.pop(sheet);
+                    deliver('🤪 ملصق', {'text': '', 'sticker': sticker});
+                  },
+                  child: FittedBox(fit: BoxFit.scaleDown, child: stickerFace(sticker)),
+                ),
+            ],
+          ),
         ),
       ),
     );
   }
 
   void pickClip() {
-    final all = [...Media.inside('clips', Media.audio), 'laugh', 'kiss', 'heart'];
+    final own = Media.inside('clips', Media.audio);
+    final all = own.isEmpty ? ['laugh', 'kiss', 'heart'] : own;
     showModalBottomSheet<void>(
       context: context,
       builder: (sheet) => SafeArea(
-        child: ListView(
-          shrinkWrap: true,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
           children: [
-            for (final clip in all)
-              ListTile(
-                leading: const Icon(Icons.volume_up, color: blue),
-                title: Text(clipTitle(clip)),
-                trailing: IconButton(
-                    onPressed: () => Sfx.play(clip), icon: const Icon(Icons.play_arrow)),
-                onTap: () {
-                  Navigator.pop(sheet);
-                  Sfx.play(clip);
-                  deliver('🔊 ${clipTitle(clip)}', {'text': '', 'clip': clip});
-                },
+            Flexible(
+              child: ListView(
+                shrinkWrap: true,
+                padding: const EdgeInsets.symmetric(vertical: 8),
+                children: [
+                  for (final clip in all)
+                    ListTile(
+                      leading: Text(face(clip), style: const TextStyle(fontSize: 30)),
+                      title: Text(clipName(clip)),
+                      trailing: IconButton(
+                          onPressed: () => Sfx.play(clip),
+                          icon: const Icon(Icons.play_arrow, color: blue)),
+                      onTap: () {
+                        Navigator.pop(sheet);
+                        Sfx.play(clip);
+                        deliver('🗣️ 😜', {'text': '', 'clip': clip});
+                      },
+                    ),
+                ],
               ),
+            ),
           ],
         ),
       ),
@@ -1355,7 +1586,6 @@ class _ChatRoomState extends State<ChatRoom> {
             item(sheet, Icons.photo_camera, 'صوّر هلأ 📸', () => sendPhoto(ImageSource.camera)),
             item(sheet, Icons.photo, 'من المعرض 🖼️', () => sendPhoto(ImageSource.gallery)),
             item(sheet, Icons.emoji_emotions, 'ملصقات 🤪', pickSticker),
-            item(sheet, Icons.library_music, 'تسجيلات مضحكة 🔊', pickClip),
           ],
         ),
       ),
@@ -1457,6 +1687,24 @@ class _ChatRoomState extends State<ChatRoom> {
     }
   }
 
+  Future<void> unsend(String id) async {
+    final last = latestDocs.isNotEmpty && latestDocs.first.id == id;
+    try {
+      await messages.doc(id).delete();
+    } on FirebaseException catch (_) {
+      return show('فات الأوان، شافها 👀');
+    }
+    try {
+      final note = {'last': '🚫 انحذفت رسالة', 'lastFrom': me};
+      if (last) await friendDoc(me, widget.uid).update(note);
+      await friendDoc(widget.uid, me).update({
+        if (last) ...note,
+        if (!last) 'lastFrom': me,
+        'unread': FieldValue.increment(-1),
+      });
+    } catch (_) {}
+  }
+
   void options(String id, Map<String, dynamic> m) {
     final current = (m['reactions'] as Map?)?[me];
     showModalBottomSheet<void>(
@@ -1495,20 +1743,44 @@ class _ChatRoomState extends State<ChatRoom> {
                 setState(() => replying = m);
               },
             ),
+            if (m['from'] == me && m['read'] != true)
+              ListTile(
+                leading: const Icon(Icons.delete, color: Colors.red),
+                title: const Text('احذفها قبل ما يشوفها 🤫'),
+                onTap: () {
+                  Navigator.pop(sheet);
+                  unsend(id);
+                },
+              ),
           ],
         ),
       ),
     );
   }
 
-  Widget bubble(String id, Map<String, dynamic> m) {
+  Widget ticks(Map<String, dynamic> m, bool pending) {
+    final read = m['read'] == true;
+    final got = read || m['got'] == true;
+    return Icon(
+      pending ? Icons.access_time : (got ? Icons.done_all : Icons.done),
+      size: 17,
+      color: read ? blue : grey,
+    );
+  }
+
+  Widget bubble(String id, Map<String, dynamic> m, bool pending) {
     final mine = m['from'] == me;
     final color = mine ? Colors.white : ink;
     final audio = m['audio'] as Blob?;
     final image = m['image'] as Blob?;
     final sticker = m['sticker'] as String?;
     final clip = m['clip'] as String?;
-    final reactions = (m['reactions'] as Map?)?.values.join(' ') ?? '';
+    final counts = <String, int>{};
+    for (final e in (m['reactions'] as Map?)?.values ?? const []) {
+      counts['$e'] = (counts['$e'] ?? 0) + 1;
+    }
+    final reactions =
+        counts.entries.map((e) => e.value > 1 ? '${e.key} ${e.value}' : e.key).join('  ');
     final secs = (m['secs'] as num?)?.toInt() ?? 0;
     return TweenAnimationBuilder<double>(
       key: ValueKey(id),
@@ -1528,7 +1800,7 @@ class _ChatRoomState extends State<ChatRoom> {
           children: [
             Container(
               constraints: const BoxConstraints(maxWidth: 280),
-              margin: EdgeInsets.only(bottom: reactions.isEmpty ? 8 : 2),
+              margin: EdgeInsets.only(bottom: reactions.isEmpty && !mine ? 8 : 2),
               padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 11),
               decoration: BoxDecoration(
                 color: sticker != null ? Colors.transparent : (mine ? blue : surface),
@@ -1552,7 +1824,7 @@ class _ChatRoomState extends State<ChatRoom> {
                         style: TextStyle(fontSize: 13, color: color.withAlpha(190)),
                       ),
                     ),
-                  if (image != null)
+                  if (image != null && sticker == null)
                     GestureDetector(
                       onTap: () => Navigator.push(
                         context,
@@ -1571,6 +1843,8 @@ class _ChatRoomState extends State<ChatRoom> {
                         child: Image.memory(image.bytes, width: 240, gaplessPlayback: true),
                       ),
                     )
+                  else if (image != null)
+                    Image.memory(image.bytes, width: 150, gaplessPlayback: true)
                   else if (sticker != null)
                     stickerFace(sticker)
                   else if (clip != null)
@@ -1579,10 +1853,10 @@ class _ChatRoomState extends State<ChatRoom> {
                       child: Row(
                         mainAxisSize: MainAxisSize.min,
                         children: [
-                          Icon(Icons.volume_up, size: 30, color: color),
-                          const SizedBox(width: 10),
+                          Text(face(clip), style: const TextStyle(fontSize: 34)),
+                          const SizedBox(width: 8),
                           Flexible(
-                              child: Text(clipTitle(clip),
+                              child: Text(clipName(clip),
                                   style: TextStyle(fontSize: 16, color: color))),
                         ],
                       ),
@@ -1610,9 +1884,11 @@ class _ChatRoomState extends State<ChatRoom> {
             ),
             if (reactions.isNotEmpty)
               Padding(
-                padding: const EdgeInsets.only(bottom: 8),
+                padding: EdgeInsets.only(bottom: mine ? 2 : 8),
                 child: Text(reactions, style: const TextStyle(fontSize: 18)),
               ),
+            if (mine)
+              Padding(padding: const EdgeInsets.only(bottom: 8), child: ticks(m, pending)),
           ],
         ),
       ),
@@ -1645,12 +1921,13 @@ class _ChatRoomState extends State<ChatRoom> {
       children: [
         IconButton(onPressed: attach, icon: const Icon(Icons.add_circle, color: blue)),
         IconButton(onPressed: startRecording, icon: const Icon(Icons.mic, color: blue)),
+        IconButton(onPressed: pickClip, icon: const Text('🤪', style: TextStyle(fontSize: 24))),
         Expanded(
           child: TextField(
             controller: input,
             onSubmitted: (_) => send(),
             decoration: InputDecoration(
-              hintText: 'احكي، سامعينك... 👂',
+              hintText: 'انطق هالجوهرة 💎',
               filled: true,
               fillColor: surface,
               contentPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
@@ -1677,7 +1954,25 @@ class _ChatRoomState extends State<ChatRoom> {
           children: [
             Avatar(c, radius: 18),
             const SizedBox(width: 10),
-            Text(c.name),
+            Expanded(
+              child: StreamBuilder<DocumentSnapshot<Map<String, dynamic>>>(
+                stream: about,
+                builder: (context, snap) {
+                  final bio = '${snap.data?.data()?['bio'] ?? ''}';
+                  return Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(c.name, overflow: TextOverflow.ellipsis),
+                      if (bio.isNotEmpty)
+                        Text(bio,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(fontSize: 13, color: grey)),
+                    ],
+                  );
+                },
+              ),
+            ),
           ],
         ),
       ),
@@ -1703,7 +1998,9 @@ class _ChatRoomState extends State<ChatRoom> {
                   return ListView(
                     reverse: true,
                     padding: const EdgeInsets.all(14),
-                    children: [for (final d in docs) bubble(d.id, d.data())],
+                    children: [
+                      for (final d in docs) bubble(d.id, d.data(), d.metadata.hasPendingWrites)
+                    ],
                   );
                 },
               ),
