@@ -31,6 +31,9 @@ jobs:
         run: |
           flutter create --platforms=android --org com.walakalooo --project-name walak_alooo app
           for f in sounds/*.mpeg clips/*.mpeg; do if [ -f "$f" ]; then mv "$f" "${f%.mpeg}.mp3"; fi; done
+          for f in clips/*; do if [ -f "$f" ]; then n=$(basename "$f"); c="c$(printf %s "$n" | md5sum | cut -c1-8).${n##*.}"; mv "$f" "clips/$c"; echo "$c|${n%.*}" >> names.tmp; fi; done
+          if [ -f names.tmp ]; then mv names.tmp clips/names.txt; fi
+          ls sounds clips stickers || true
           cp main.dart app/lib/main.dart
           rm -rf app/test
           sed -i 's/android:label="[^"]*"/android:label="ولك الووو"/' app/android/app/src/main/AndroidManifest.xml
