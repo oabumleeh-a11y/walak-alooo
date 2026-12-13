@@ -102,9 +102,10 @@ jobs:
                       .setMethodCallHandler { call, result ->
                           try {
                               when (call.method) {
-                                  "info" -> info(call.argument<String>("path")!!, result)
+                                  "info" -> info(call.argument<String>("path")!!, call.argument<Int>("at") ?: 0, result)
                                   "compress" -> compress(
-                                      call.argument<String>("input")!!, call.argument<String>("output")!!, result)
+                                      call.argument<String>("input")!!, call.argument<String>("output")!!,
+                                      call.argument<Int>("start"), call.argument<Int>("end"), result)
                                   "save" -> result.success(save(
                                       call.argument<String>("path")!!, call.argument<String>("name")!!,
                                       call.argument<Boolean>("open") == true))
@@ -117,7 +118,7 @@ jobs:
               }
 
               // Length of a video and a small picture of it.
-              private fun info(path: String, result: MethodChannel.Result) {
+              private fun info(path: String, at: Int, result: MethodChannel.Result) {
                   thread {
                       val reader = MediaMetadataRetriever()
                       var ms = 0
@@ -125,7 +126,7 @@ jobs:
                       try {
                           reader.setDataSource(path)
                           ms = reader.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toIntOrNull() ?: 0
-                          val frame = reader.getFrameAtTime(0)
+                          val frame = reader.getFrameAtTime(at * 1000L)
                           if (frame != null) {
                               val scale = minOf(1f, 320f / maxOf(frame.width, frame.height))
                               val small = Bitmap.createScaledBitmap(
@@ -142,7 +143,7 @@ jobs:
                   }
               }
 
-              private fun compress(input: String, output: String, result: MethodChannel.Result) {
+              private fun compress(input: String, output: String, start: Int?, end: Int?, result: MethodChannel.Result) {
                   val reader = MediaMetadataRetriever()
                   reader.setDataSource(input)
                   var width = reader.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 0
@@ -153,10 +154,20 @@ jobs:
 
                   // Make the short side 480, never bigger than the original.
                   val short = minOf(width, height)
-                  val target = if (short > 480) (height * 480 / short) / 2 * 2 else height
-                  val effects = if (short > 480)
+                  val target = if (short > 480) (height * 480 / short) / 2 * 2 else height / 2 * 2
+                  val trim = start != null && end != null
+                  // A trimmed video is always re-encoded so that its size comes down.
+                  val effects = if ((short > 480 || trim) && target > 0)
                       Effects(listOf(), listOf(Presentation.createForHeight(target))) else Effects.EMPTY
-                  val item = EditedMediaItem.Builder(MediaItem.fromUri(Uri.fromFile(File(input))))
+                  val source = MediaItem.Builder().setUri(Uri.fromFile(File(input)))
+                  if (start != null && end != null) {
+                      source.setClippingConfiguration(
+                          MediaItem.ClippingConfiguration.Builder()
+                              .setStartPositionMs(start.toLong())
+                              .setEndPositionMs(end.toLong())
+                              .build())
+                  }
+                  val item = EditedMediaItem.Builder(source.build())
                       .setEffects(effects)
                       .build()
                   val encoder = DefaultEncoderFactory.Builder(this)
