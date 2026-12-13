@@ -2645,6 +2645,7 @@ IconData tileIcon(String name) => switch (name) {
       'mic' => Icons.mic_none,
       'send' => Icons.send_outlined,
       'sticker' => Icons.emoji_emotions_outlined,
+      'gif' => Icons.movie_outlined,
       'share' => Icons.share_outlined,
       'camera' => Icons.photo_camera_outlined,
       'clip' => Icons.attach_file,
@@ -4163,6 +4164,7 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
 
   List<QueryDocumentSnapshot<Map<String, dynamic>>> latestDocs = [];
   final marked = <String>{};
+  final gifFiles = <String, Future<File>>{};
 
   // Only while the chat is really on screen.
   void markRead() {
@@ -4256,6 +4258,7 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
   String preview(Map<String, dynamic> m) {
     if (m['audio'] != null) return '🎤 رسالة صوتية';
     if (m['sticker'] != null) return '🤪 ملصق';
+    if (m['kind'] == 'gif') return '🎞️ ملصق GIF';
     if (m['kind'] == 'video') return '🎬 فيديو';
     if (m['file'] != null) return '📎 ${m['name']}';
     if (m['image'] != null) return '📷 صورة';
@@ -4541,7 +4544,8 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
       await uploadParts(files.doc(id).collection('parts'), bytes, (p) {
         if (mounted) setState(() => uploading = p);
       });
-      await deliver(kind == 'video' ? '🎬 فيديو' : '📎 $name', {
+      await deliver(
+          kind == 'video' ? '🎬 فيديو' : (kind == 'gif' ? '🎞️ ملصق GIF' : '📎 $name'), {
         'text': '',
         'file': id,
         'kind': kind,
@@ -4583,6 +4587,31 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
     if (mounted) setState(() => uploading = null);
   }
 
+  // Pick an animated GIF from the phone and keep the original bytes intact.
+  Future<void> pickGif() async {
+    if (uploading != null) return show('استنى اللي قبله يخلص ⏳');
+    try {
+      final picked = await openFile(acceptedTypeGroups: [
+        XTypeGroup(label: 'GIF متحرك', extensions: ['gif'], mimeTypes: ['image/gif'])
+      ]);
+      if (picked == null || !mounted) return;
+      final name = picked.name.isEmpty ? 'sticker.gif' : picked.name;
+      if (!name.toLowerCase().endsWith('.gif')) return show('اختار ملف GIF فقط 🎞️');
+      final length = await picked.length();
+      if (length > maxFile) return show('حجم GIF أكبر من 10 ميجا 🐘');
+      final bytes = await picked.readAsBytes();
+      final valid = bytes.length >= 6 &&
+          (String.fromCharCodes(bytes.take(6)) == 'GIF87a' ||
+              String.fromCharCodes(bytes.take(6)) == 'GIF89a');
+      if (!valid) return show('الملف المختار مش GIF صالح 😕');
+      setState(() => uploading = 0);
+      await sendBig('gif', name, bytes, null);
+    } catch (e) {
+      show('ما زبط ملف GIF: $e');
+    }
+    if (mounted) setState(() => uploading = null);
+  }
+
   Future<void> openBig(Map<String, dynamic> m) async {
     final id = '${m['file']}';
     if (!loading.add(id)) return;
@@ -4595,6 +4624,17 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
       if (!mounted) return;
       if (m['kind'] == 'video') {
         await Navigator.push(context, MaterialPageRoute(builder: (_) => VideoPage(file)));
+      } else if (m['kind'] == 'gif') {
+        await Navigator.push(
+          context,
+          MaterialPageRoute(
+            builder: (_) => Scaffold(
+              backgroundColor: Colors.black,
+              appBar: AppBar(backgroundColor: Colors.black, foregroundColor: Colors.white),
+              body: Center(child: Image.file(file, fit: BoxFit.contain, gaplessPlayback: true)),
+            ),
+          ),
+        );
       } else {
         final opened = await native
             .invokeMethod<bool>('save', {'path': file.path, 'name': name, 'open': true});
@@ -4609,9 +4649,43 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
   }
 
   Widget bigBubble(Map<String, dynamic> m, Color color) {
-    final busy = loading.contains('${m['file']}');
+    final fileId = '${m['file']}';
+    final busy = loading.contains(fileId);
     final size = '${((m['size'] as num) / 1000000).toStringAsFixed(1)} ميجا';
     final thumb = m['thumb'] as Blob?;
+    if (m['kind'] == 'gif') {
+      final future = gifFiles.putIfAbsent(
+        fileId,
+        () => fetchParts(files.doc(fileId).collection('parts'), '${fileId}.gif',
+            (m['size'] as num).toInt()),
+      );
+      return FutureBuilder<File>(
+        future: future,
+        builder: (context, snap) {
+          if (snap.hasError) return Text('تعذر تحميل GIF 😕', style: TextStyle(color: color));
+          if (!snap.hasData) {
+            return const SizedBox(
+              width: 190,
+              height: 130,
+              child: Center(child: CircularProgressIndicator(strokeWidth: 2)),
+            );
+          }
+          return InkWell(
+            onTap: () => openBig(m),
+            child: ClipRRect(
+              borderRadius: BorderRadius.circular(12),
+              child: Image.file(
+                snap.data!,
+                width: 220,
+                height: 180,
+                fit: BoxFit.contain,
+                gaplessPlayback: true,
+              ),
+            ),
+          );
+        },
+      );
+    }
     return InkWell(
       onTap: () => openBig(m),
       child: m['kind'] == 'video'
@@ -5091,6 +5165,7 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
             'ملصقات',
             () => choose(context, [
                   ('sticker', 'ملصقات', pickSticker),
+                  ('gif', 'GIF متحرك', pickGif),
                   ('sounds', 'صوتيات', pickClip),
                 ]),
             36,
