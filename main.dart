@@ -451,7 +451,9 @@ class AudioProgressLine extends StatelessWidget {
     final safeCurrent = current > total ? total : current;
     final remaining = total - safeCurrent;
     final progress = active && total > Duration.zero
-        ? (safeCurrent.inMilliseconds / total.inMilliseconds).clamp(0.0, 1.0)
+        ? (safeCurrent.inMilliseconds / total.inMilliseconds)
+            .clamp(0.0, 1.0)
+            .toDouble()
         : 0.0;
 
     return Column(
