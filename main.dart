@@ -1045,24 +1045,138 @@ class Video {
   final Uint8List? thumb;
 }
 
-// Shrinks a video on the phone before it is sent.
-Future<Video> prepareVideo(String path, {int seconds = 90}) async {
-  final info = await native.invokeMapMethod<String, dynamic>('info', {'path': path});
+// Shrinks a video on the phone before it is sent. A longer one is trimmed first.
+// Returns null if the person backs out of trimming.
+Future<Video?> prepareVideo(BuildContext context, String path, int seconds) async {
+  var info = await native.invokeMapMethod<String, dynamic>('info', {'path': path, 'at': 0});
+  final length = (info?['ms'] as int?) ?? 0;
+  int? start;
   // Phones often record a fraction over the limit.
-  if (((info?['ms'] as int?) ?? 0) > seconds * 1000 + 1500) {
-    throw 'الفيديو طويل، أقصى إشي $seconds ثانية ✂️';
+  if (length > seconds * 1000 + 1500) {
+    if (!context.mounted) return null;
+    start = await Navigator.push<int>(
+        context, MaterialPageRoute(builder: (_) => TrimPage(File(path), seconds)));
+    if (start == null) return null;
+    info = await native.invokeMapMethod<String, dynamic>('info', {'path': path, 'at': start});
   }
   final dir = await getTemporaryDirectory();
   var ready = '${dir.path}/small_${DateTime.now().millisecondsSinceEpoch}.mp4';
   try {
-    await native.invokeMethod('compress', {'input': path, 'output': ready});
+    await native.invokeMethod('compress', {
+      'input': path,
+      'output': ready,
+      if (start != null) 'start': start,
+      if (start != null) 'end': start + seconds * 1000,
+    });
     // A clip that was already small can come out bigger.
-    if (await File(ready).length() > await File(path).length()) ready = path;
+    if (start == null && await File(ready).length() > await File(path).length()) ready = path;
   } catch (_) {
+    if (start != null) throw 'ما قدرت أقص هالفيديو، جرّب غيره 😕';
     ready = path;
   }
   if (await File(ready).length() > maxVideo) throw 'الفيديو تقيل كتير، قصّره شوي ✂️';
   return Video(await File(ready).readAsBytes(), info?['thumb'] as Uint8List?);
+}
+
+class TrimPage extends StatefulWidget {
+  const TrimPage(this.file, this.seconds, {super.key});
+  final File file;
+  final int seconds;
+
+  @override
+  State<TrimPage> createState() => _TrimPageState();
+}
+
+class _TrimPageState extends State<TrimPage> {
+  late final VideoPlayerController video = VideoPlayerController.file(widget.file);
+  double start = 0;
+
+  int get window => widget.seconds * 1000;
+
+  // Keeps playing inside the chosen part only.
+  void loop() {
+    final at = video.value.position.inMilliseconds;
+    if (video.value.isPlaying && at > start + window) {
+      video.seekTo(Duration(milliseconds: start.round()));
+    }
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    video.addListener(loop);
+    video.initialize().then((_) {
+      if (!mounted) return;
+      setState(() {});
+      video.setLooping(true);
+      video.play();
+    }).catchError((_) {});
+  }
+
+  @override
+  void dispose() {
+    video.removeListener(loop);
+    video.dispose();
+    super.dispose();
+  }
+
+  String clock(num ms) {
+    final total = ms ~/ 1000;
+    return '${total ~/ 60}:${(total % 60).toString().padLeft(2, '0')}';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final ready = video.value.isInitialized;
+    final most =
+        ready ? math.max(0, video.value.duration.inMilliseconds - window).toDouble() : 0.0;
+    return Scaffold(
+      backgroundColor: Colors.black,
+      appBar: AppBar(
+        backgroundColor: Colors.black,
+        foregroundColor: Colors.white,
+        title: Text('قص ${widget.seconds} ثانية ✂️'),
+      ),
+      body: SafeArea(
+        child: Column(
+          children: [
+            Expanded(
+              child: Center(
+                child: ready
+                    ? AspectRatio(
+                        aspectRatio: video.value.aspectRatio, child: VideoPlayer(video))
+                    : const CircularProgressIndicator(color: Colors.white),
+              ),
+            ),
+            Text('من ${clock(start)} إلى ${clock(start + window)}',
+                style: const TextStyle(color: Colors.white, fontSize: 18)),
+            // Time runs left to right.
+            Directionality(
+              textDirection: TextDirection.ltr,
+              child: Slider(
+                value: math.min(start, most),
+                max: math.max(most, 1.0),
+                onChanged: ready
+                    ? (v) {
+                        setState(() => start = math.min(v, most));
+                        video.seekTo(Duration(milliseconds: start.round()));
+                      }
+                    : null,
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.all(16),
+              child: FilledButton.icon(
+                onPressed: ready ? () => Navigator.pop(context, start.round()) : null,
+                icon: const Icon(Icons.content_cut),
+                label: const Text('قص وكمّل'),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
 }
 
 class VideoBox extends StatefulWidget {
@@ -1431,11 +1545,12 @@ class _StatusComposerState extends State<StatusComposer> {
   Future<void> pickVideo(ImageSource source) async {
     try {
       final picked =
-          await ImagePicker().pickVideo(source: source, maxDuration: const Duration(seconds: 30));
+          await ImagePicker().pickVideo(source: source);
       if (picked == null || !mounted) return;
       setState(() => busy = true);
-      final ready = await prepareVideo(picked.path, seconds: 30);
-      if (mounted) {
+      if (!mounted) return;
+      final ready = await prepareVideo(context, picked.path, 30);
+      if (ready != null && mounted) {
         setState(() {
           video = ready;
           picture = ready.thumb;
@@ -1760,10 +1875,29 @@ class _StatusViewerState extends State<StatusViewer> with SingleTickerProviderSt
           onLongPressEnd: (_) => resume(),
           child: Column(
             children: [
-              AnimatedBuilder(
-                animation: progress,
-                builder: (_, __) => LinearProgressIndicator(
-                    value: progress.value, color: Colors.white, backgroundColor: Colors.white30),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(8, 8, 8, 0),
+                child: AnimatedBuilder(
+                  animation: progress,
+                  builder: (_, __) => Row(
+                    children: [
+                      for (var i = 0; i < widget.items.length; i++)
+                        Expanded(
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(horizontal: 2),
+                            child: ClipRRect(
+                              borderRadius: BorderRadius.circular(2),
+                              child: LinearProgressIndicator(
+                                  minHeight: 4,
+                                  value: i < index ? 1.0 : (i == index ? progress.value : 0.0),
+                                  color: Colors.white,
+                                  backgroundColor: Colors.white30),
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
               ),
               ListTile(
                 title: Text('${widget.name}  ${index + 1}/${widget.items.length}',
@@ -3103,11 +3237,11 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
     if (uploading != null) return show('استنى اللي قبله يخلص ⏳');
     try {
       final picked =
-          await ImagePicker().pickVideo(source: source, maxDuration: const Duration(seconds: 90));
+          await ImagePicker().pickVideo(source: source);
       if (picked == null || !mounted) return;
       setState(() => uploading = 0);
-      final video = await prepareVideo(picked.path);
-      await sendBig('video', 'video.mp4', video.bytes, video.thumb);
+      final video = await prepareVideo(context, picked.path, 90);
+      if (video != null) await sendBig('video', 'video.mp4', video.bytes, video.thumb);
     } catch (e) {
       show('$e');
     }
