@@ -443,72 +443,76 @@ class AudioProgressLine extends StatelessWidget {
         '${(seconds % 60).toString().padLeft(2, '0')}';
   }
 
+  Widget line(Duration actualDuration, Duration actualPosition) {
+    final total = actualDuration > Duration.zero
+        ? actualDuration
+        : Duration(seconds: fallbackSeconds);
+    final current = active ? actualPosition : Duration.zero;
+    final safeCurrent = current > total ? total : current;
+    final remaining = total - safeCurrent;
+    final progress = active && total > Duration.zero
+        ? (safeCurrent.inMilliseconds / total.inMilliseconds).clamp(0.0, 1.0)
+        : 0.0;
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        ClipRRect(
+          borderRadius: BorderRadius.circular(20),
+          child: SizedBox(
+            height: 5,
+            child: Stack(
+              children: [
+                Positioned.fill(
+                  child: ColoredBox(color: color.withAlpha(72)),
+                ),
+                Align(
+                  alignment: AlignmentDirectional.centerStart,
+                  child: FractionallySizedBox(
+                    widthFactor: progress,
+                    child: SizedBox.expand(
+                      child: ColoredBox(color: color),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+        const SizedBox(height: 5),
+        Row(
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          children: [
+            Text(
+              formatTime(safeCurrent),
+              style: TextStyle(
+                fontSize: 11,
+                color: color.withAlpha(220),
+                fontFeatures: const [ui.FontFeature.tabularFigures()],
+              ),
+            ),
+            Text(
+              'المتبقي ${formatTime(remaining)}',
+              style: TextStyle(fontSize: 11, color: color.withAlpha(220)),
+            ),
+          ],
+        ),
+      ],
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
+    if (!active) {
+      return line(Duration(seconds: fallbackSeconds), Duration.zero);
+    }
     return ValueListenableBuilder<Duration>(
       valueListenable: duration,
       builder: (context, actualDuration, _) =>
           ValueListenableBuilder<Duration>(
         valueListenable: position,
-        builder: (context, actualPosition, _) {
-          final total = actualDuration > Duration.zero
-              ? actualDuration
-              : Duration(seconds: fallbackSeconds);
-          final current = active ? actualPosition : Duration.zero;
-          final safeCurrent = current > total ? total : current;
-          final remaining = total - safeCurrent;
-          final progress = active && total > Duration.zero
-              ? (safeCurrent.inMilliseconds / total.inMilliseconds)
-                  .clamp(0.0, 1.0)
-              : 0.0;
-
-          return Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              ClipRRect(
-                borderRadius: BorderRadius.circular(20),
-                child: SizedBox(
-                  height: 5,
-                  child: Stack(
-                    children: [
-                      Positioned.fill(
-                        child: ColoredBox(color: color.withAlpha(72)),
-                      ),
-                      Align(
-                        alignment: AlignmentDirectional.centerStart,
-                        child: FractionallySizedBox(
-                          widthFactor: progress,
-                          child: const SizedBox.expand(
-                            child: ColoredBox(color: Colors.white),
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-              const SizedBox(height: 5),
-              Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  Text(
-                    formatTime(safeCurrent),
-                    style: TextStyle(
-                      fontSize: 11,
-                      color: color.withAlpha(220),
-                      fontFeatures: const [FontFeature.tabularFigures()],
-                    ),
-                  ),
-                  Text(
-                    'المتبقي ${formatTime(remaining)}',
-                    style: TextStyle(fontSize: 11, color: color.withAlpha(220)),
-                  ),
-                ],
-              ),
-            ],
-          );
-        },
+        builder: (context, actualPosition, _) => line(actualDuration, actualPosition),
       ),
     );
   }
@@ -5455,7 +5459,7 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
                                 const SizedBox(height: 8),
                                 AudioProgressLine(
                                   color: color,
-                                  active: playing == id,
+                                  active: activePlaybackId == id,
                                   position: playbackPosition,
                                   duration: playbackDuration,
                                   fallbackSeconds: secs,
