@@ -4648,14 +4648,32 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
                 );
               }
 
+              Widget favoritesGrid() {
+                final saved = docs.where((d) => d.data()['data'] != null).toList();
+                if (saved.isEmpty) {
+                  return const Center(
+                    child: Text('الملصقات التي تحفظها ستظهر هنا ⭐',
+                        style: TextStyle(color: grey)),
+                  );
+                }
+                return GridView.count(
+                  crossAxisCount: 3,
+                  padding: const EdgeInsets.all(12),
+                  mainAxisSpacing: 8,
+                  crossAxisSpacing: 8,
+                  children: saved.map(userSticker).toList(),
+                );
+              }
+
               return DefaultTabController(
-                length: 3,
+                length: 4,
                 child: Column(
                   children: [
                     const SizedBox(height: 12),
                     const Text('الملصقات',
                         style: TextStyle(fontSize: 18, fontWeight: FontWeight.w900, color: navy)),
                     const TabBar(
+                      isScrollable: true,
                       labelColor: blue,
                       unselectedLabelColor: grey,
                       indicatorColor: blue,
@@ -4663,6 +4681,7 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
                         Tab(text: 'الكل'),
                         Tab(text: 'الثابتة'),
                         Tab(text: 'المتحركة'),
+                        Tab(text: 'المفضلة ⭐'),
                       ],
                     ),
                     Expanded(
@@ -4671,6 +4690,7 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
                           grid(animated: false, all: true),
                           grid(animated: false, all: false),
                           grid(animated: true, all: false),
+                          favoritesGrid(),
                         ],
                       ),
                     ),
