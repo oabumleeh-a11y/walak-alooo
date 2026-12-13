@@ -425,13 +425,13 @@ void burst(BuildContext context, String emoji) {
 class AudioWaveform extends StatelessWidget {
   const AudioWaveform({
     super.key,
-    required this.waveform,
+    required this.samples,
     required this.color,
     required this.position,
     required this.duration,
   });
 
-  final Future<List<double>> waveform;
+  final List<double> samples;
   final Color color;
   final ValueListenable<Duration> position;
   final ValueListenable<Duration> duration;
@@ -444,49 +444,44 @@ class AudioWaveform extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return FutureBuilder<List<double>>(
-      future: waveform,
-      builder: (context, snapshot) {
-        final values = snapshot.data ?? fallback;
-        var peak = 0.0;
-        for (final value in values) {
-          if (value.abs() > peak) peak = value.abs();
-        }
-        return ValueListenableBuilder<Duration>(
-          valueListenable: duration,
-          builder: (context, total, _) => ValueListenableBuilder<Duration>(
-            valueListenable: position,
-            builder: (context, current, _) {
-              final progress = total.inMilliseconds <= 0
-                  ? 0.0
-                  : (current.inMilliseconds / total.inMilliseconds).clamp(0.0, 1.0);
-              final activeBars = (progress * values.length).floor();
-              return SizedBox(
-                width: 108,
-                height: 32,
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  crossAxisAlignment: CrossAxisAlignment.center,
-                  children: [
-                    for (var i = 0; i < values.length; i++)
-                      AnimatedContainer(
-                        duration: const Duration(milliseconds: 130),
-                        width: 2.5,
-                        height: 5 + (peak <= 0 ? 0 : values[i].abs() / peak * 21),
-                        margin: const EdgeInsets.symmetric(horizontal: 0.85),
-                        decoration: BoxDecoration(
-                          color: widget.color.withAlpha(i < activeBars ? 255 : 82),
-                          borderRadius: BorderRadius.circular(8),
-                        ),
-                      ),
-                  ],
-                ),
-              );
-            },
-          ),
-        );
-      },
+    final values = samples.isEmpty ? fallback : samples;
+    var peak = 0.0;
+    for (final value in values) {
+      if (value.abs() > peak) peak = value.abs();
+    }
+    return ValueListenableBuilder<Duration>(
+      valueListenable: duration,
+      builder: (context, total, _) => ValueListenableBuilder<Duration>(
+        valueListenable: position,
+        builder: (context, current, _) {
+          final progress = total.inMilliseconds <= 0
+              ? 0.0
+              : (current.inMilliseconds / total.inMilliseconds).clamp(0.0, 1.0);
+          final activeBars = (progress * values.length).floor();
+          return SizedBox(
+            width: 108,
+            height: 32,
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              mainAxisAlignment: MainAxisAlignment.center,
+              crossAxisAlignment: CrossAxisAlignment.center,
+              children: [
+                for (var i = 0; i < values.length; i++)
+                  AnimatedContainer(
+                    duration: const Duration(milliseconds: 130),
+                    width: 2.5,
+                    height: 5 + (peak <= 0 ? 0 : values[i].abs() / peak * 21),
+                    margin: const EdgeInsets.symmetric(horizontal: 0.55),
+                    decoration: BoxDecoration(
+                      color: color.withAlpha(i < activeBars ? 255 : 82),
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                  ),
+              ],
+            ),
+          );
+        },
+      ),
     );
   }
 }
@@ -4207,7 +4202,8 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
   late final StreamSubscription<QuerySnapshot<Map<String, dynamic>>> reacting;
   final playbackPosition = ValueNotifier<Duration>(Duration.zero);
   final playbackDuration = ValueNotifier<Duration>(Duration.zero);
-  final waveformCache = <String, Future<List<double>>>{};
+  final waveformCache = <String, List<double>>{};
+  final waveformLoading = <String>{};
   String? activePlaybackId;
   Map<String, String?>? theirs;
   Map<String, dynamic>? replying;
@@ -4420,56 +4416,31 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
     return Text(face(clip), style: TextStyle(fontSize: size * 0.75));
   }
 
-  Future<List<double>> waveformFor(String id, Map<String, dynamic> message) {
-    return waveformCache.putIfAbsent(id, () async {
-      try {
-        Uint8List? bytes;
-        var extension = 'm4a';
-        final audio = message['audio'];
-        if (audio is Blob) {
-          bytes = Uint8List.fromList(audio.bytes);
-          extension = (message['ext'] as String?) ?? 'm4a';
-        } else {
-          final clip = message['clip'];
-          if (clip is String && clip.startsWith('clips/')) {
-            final data = await rootBundle.load(clip);
-            bytes = data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes);
-            extension = clip.substring(clip.lastIndexOf('.') + 1);
-          }
-        }
-        if (bytes == null || bytes.isEmpty) return AudioWaveform.fallback;
-        extension = extension.replaceAll(RegExp(r'[^a-zA-Z0-9]'), '');
-        if (extension.isEmpty) extension = 'm4a';
-
-        final directory = await getTemporaryDirectory();
-        final safeId = id.replaceAll(RegExp(r'[^a-zA-Z0-9_-]'), '_');
-        final file = File('${directory.path}/wave_$safeId.$extension');
-        if (!await file.exists() || await file.length() != bytes.length) {
-          await file.writeAsBytes(bytes, flush: true);
-        }
-
-        final extractor = WaveformExtractionController();
-        try {
-          final extracted = await extractor.extractWaveformData(
-            path: file.path,
-            noOfSamples: 27,
-          );
-          if (extracted.isEmpty) return AudioWaveform.fallback;
-          var peak = 0.0;
-          for (final sample in extracted) {
-            if (sample.abs() > peak) peak = sample.abs();
-          }
-          if (peak <= 0) return AudioWaveform.fallback;
-          return extracted
-              .map((sample) => (sample.abs() / peak).clamp(0.08, 1.0).toDouble())
-              .toList(growable: false);
-        } finally {
-          await extractor.stopWaveformExtraction();
-        }
-      } catch (_) {
-        return AudioWaveform.fallback;
+  Future<void> loadWaveform(String id, String path) async {
+    if (waveformCache.containsKey(id) || !waveformLoading.add(id)) return;
+    final extractor = WaveformExtractionController();
+    try {
+      final extracted = await extractor.extractWaveformData(
+        path: path,
+        noOfSamples: 27,
+      );
+      if (extracted.isEmpty) return;
+      var peak = 0.0;
+      for (final sample in extracted) {
+        if (sample.abs() > peak) peak = sample.abs();
       }
-    });
+      if (peak <= 0) return;
+      final samples = extracted
+          .map((sample) => (sample.abs() / peak).clamp(0.08, 1.0).toDouble())
+          .toList(growable: false);
+      waveformCache[id] = samples;
+      if (mounted) setState(() {});
+    } catch (_) {
+      // Keep the quiet placeholder if a file cannot be analysed.
+    } finally {
+      waveformLoading.remove(id);
+      await extractor.stopWaveformExtraction();
+    }
   }
 
   Future<void> playBytes(String id, List<int> bytes, String ext) async {
@@ -4490,6 +4461,7 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
       final file = File('${dir.path}/play_$id.$ext');
       await file.writeAsBytes(bytes);
       if (!mounted) return;
+      unawaited(loadWaveform(id, file.path));
       activePlaybackId = id;
       setState(() => playing = id);
       await player.play(DeviceFileSource(file.path));
@@ -5207,6 +5179,7 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
       final file = File('${dir.path}/play_$id.m4a');
       await file.writeAsBytes(audio.bytes);
       if (!mounted) return;
+      unawaited(loadWaveform(id, file.path));
       activePlaybackId = id;
       setState(() => playing = id);
       await player.play(DeviceFileSource(file.path));
@@ -5435,7 +5408,7 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
                           ),
                           const SizedBox(width: 8),
                           AudioWaveform(
-                            waveform: waveformFor(id, m),
+                            samples: waveformCache[id] ?? AudioWaveform.fallback,
                             color: color,
                             position: playbackPosition,
                             duration: playbackDuration,
@@ -5457,7 +5430,7 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
                               size: 36, color: color),
                           const SizedBox(width: 10),
                           AudioWaveform(
-                            waveform: waveformFor(id, m),
+                            samples: waveformCache[id] ?? AudioWaveform.fallback,
                             color: color,
                             position: playbackPosition,
                             duration: playbackDuration,
