@@ -434,10 +434,10 @@ class _AudioWaveformState extends State<AudioWaveform>
     with SingleTickerProviderStateMixin {
   late final AnimationController motion = AnimationController(
     vsync: this,
-    duration: const Duration(milliseconds: 720),
+    duration: const Duration(milliseconds: 560),
   );
 
-  static const resting = [7.0, 11.0, 8.0, 16.0, 10.0, 19.0, 13.0, 8.0, 15.0, 7.0];
+  static const resting = [8.0, 13.0, 9.0, 17.0, 11.0, 22.0, 14.0, 9.0, 19.0, 12.0, 7.0, 15.0, 8.0];
 
   @override
   void initState() {
@@ -448,9 +448,9 @@ class _AudioWaveformState extends State<AudioWaveform>
   @override
   void didUpdateWidget(AudioWaveform oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (widget.playing && !oldWidget.playing) {
+    if (widget.playing && !motion.isAnimating) {
       motion.repeat();
-    } else if (!widget.playing && oldWidget.playing) {
+    } else if (!widget.playing && motion.isAnimating) {
       motion.stop();
       motion.value = 0;
     }
@@ -467,8 +467,8 @@ class _AudioWaveformState extends State<AudioWaveform>
     return AnimatedBuilder(
       animation: motion,
       builder: (context, _) => SizedBox(
-        width: 66,
-        height: 26,
+        width: 78,
+        height: 34,
         child: Row(
           mainAxisSize: MainAxisSize.min,
           mainAxisAlignment: MainAxisAlignment.center,
@@ -476,9 +476,9 @@ class _AudioWaveformState extends State<AudioWaveform>
           children: [
             for (var i = 0; i < resting.length; i++)
               Container(
-                width: 3,
+                width: 3.2,
                 height: widget.playing
-                    ? 5 + (math.sin(motion.value * 2 * math.pi + i * 0.78).abs() * 17)
+                    ? 4 + ((math.sin(motion.value * 2 * math.pi * 1.35 - i * 0.58) + 1) * 13)
                     : resting[i],
                 margin: const EdgeInsets.symmetric(horizontal: 1.2),
                 decoration: BoxDecoration(
@@ -3056,14 +3056,32 @@ class _ChatsPageState extends State<ChatsPage> {
                 onTap: () => Navigator.push(
                     context, MaterialPageRoute(builder: (_) => const ProfilePage())),
                 child: Container(
-                  padding: const EdgeInsets.all(5),
+                  width: 66,
+                  height: 66,
+                  alignment: Alignment.center,
                   decoration: BoxDecoration(
-                      color: lightNavy, borderRadius: BorderRadius.circular(22)),
-                  child: Avatar(
-                      Contact(FirebaseAuth.instance.currentUser!.email!.toUpperCase(), '', '', 0,
-                          blue, false,
-                          uid: me),
-                      radius: 27),
+                    shape: BoxShape.circle,
+                    color: Colors.white,
+                    border: Border.all(color: const Color(0xFFDCEBFA), width: 2),
+                    boxShadow: [
+                      BoxShadow(
+                        color: blue.withAlpha(28),
+                        blurRadius: 12,
+                        offset: const Offset(0, 3),
+                      ),
+                    ],
+                  ),
+                  child: ClipOval(
+                    child: SizedBox(
+                      width: 56,
+                      height: 56,
+                      child: Avatar(
+                        Contact(FirebaseAuth.instance.currentUser!.email!.toUpperCase(), '', '', 0,
+                            blue, false, uid: me),
+                        radius: 28,
+                      ),
+                    ),
+                  ),
                 ),
               ),
             ],
@@ -4112,7 +4130,9 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
   late final Stream<QuerySnapshot<Map<String, dynamic>>> stream;
   late final StreamSubscription<DocumentSnapshot<Map<String, dynamic>>> reading;
   late final StreamSubscription<void> finished;
+  late final StreamSubscription<PlayerState> playbackStateChange;
   late final StreamSubscription<QuerySnapshot<Map<String, dynamic>>> reacting;
+  String? activePlaybackId;
   Map<String, String?>? theirs;
   Map<String, dynamic>? replying;
   Timer? clock;
@@ -4158,7 +4178,19 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
       }
     }, onError: (_) {});
     finished = player.onPlayerComplete.listen((_) {
+      activePlaybackId = null;
       if (mounted) setState(() => playing = null);
+    });
+    playbackStateChange = player.onPlayerStateChanged.listen((state) {
+      if (!mounted) return;
+      if (state == PlayerState.playing) {
+        final id = activePlaybackId;
+        if (id != null && playing != id) setState(() => playing = id);
+      } else if (state == PlayerState.stopped ||
+          state == PlayerState.paused ||
+          state == PlayerState.completed) {
+        if (playing != null) setState(() => playing = null);
+      }
     });
   }
 
@@ -4189,6 +4221,7 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
     clock?.cancel();
     reading.cancel();
     finished.cancel();
+    playbackStateChange.cancel();
     reacting.cancel();
     recorder.dispose();
     player.dispose();
@@ -4257,6 +4290,7 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
 
   String preview(Map<String, dynamic> m) {
     if (m['audio'] != null) return '🎤 رسالة صوتية';
+    if (m['sticker'] == 'custom_gif') return '🎞️ ملصق متحرك';
     if (m['sticker'] != null) return '🤪 ملصق';
     if (m['kind'] == 'gif') return '🎞️ ملصق GIF';
     if (m['kind'] == 'video') return '🎬 فيديو';
@@ -4302,17 +4336,24 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
 
   Future<void> playBytes(String id, List<int> bytes, String ext) async {
     try {
-      await player.stop();
       if (playing == id) {
-        setState(() => playing = null);
+        activePlaybackId = null;
+        await player.stop();
+        if (mounted) setState(() => playing = null);
         return;
       }
+      activePlaybackId = null;
+      await player.stop();
       final dir = await getTemporaryDirectory();
       final file = File('${dir.path}/play_$id.$ext');
       await file.writeAsBytes(bytes);
+      if (!mounted) return;
+      activePlaybackId = id;
+      setState(() => playing = id);
       await player.play(DeviceFileSource(file.path));
-      if (mounted) setState(() => playing = id);
     } catch (e) {
+      activePlaybackId = null;
+      if (mounted) setState(() => playing = null);
       show('ما اشتغل الصوت: $e');
     }
   }
@@ -4415,7 +4456,7 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            if (data['audio'] == null)
+            if (data['audio'] == null && data['kind'] != 'gif')
               ListTile(
                 leading: const Icon(Icons.edit, color: blue),
                 title: const Text('تعديل'),
@@ -4442,71 +4483,172 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
 
   Future<void> keep(Map<String, dynamic> m) async {
     try {
-      await myStickers.add(m['clip'] != null
-          ? {
-              'audio': m['audio'],
-              'ext': m['ext'],
-              'title': m['title'],
-              if (m['image'] != null) 'image': m['image'],
-            }
-          : {'data': m['image']});
+      await myStickers.add(m['sticker'] == 'custom_gif'
+          ? {'kind': 'gif', 'data': m['image']}
+          : m['clip'] != null
+              ? {
+                  'audio': m['audio'],
+                  'ext': m['ext'],
+                  'title': m['title'],
+                  if (m['image'] != null) 'image': m['image'],
+                }
+              : {'data': m['image']});
       show('انضاف للمفضلة ⭐');
     } on FirebaseException catch (e) {
       show('ما زبط: ${e.code}');
     }
   }
 
-  void pickSticker() {
-    final all = [...Media.inside('stickers', Media.pictures), ...stickers];
+${addGifMethod}  void pickSticker() {
+    final assets = Media.inside('stickers', Media.pictures);
+    final builtInStatic = assets.where((p) => !p.toLowerCase().endsWith('.gif')).toList();
+    final builtInAnimated = assets.where((p) => p.toLowerCase().endsWith('.gif')).toList();
+    final builtInEmojis = stickers;
     final added = myStickers.limit(100).snapshots();
+
     showModalBottomSheet<void>(
       context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.white,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+      ),
       builder: (sheet) => SafeArea(
-        child: StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
-          stream: added,
-          builder: (context, snap) => GridView.count(
-            crossAxisCount: 3,
-            padding: const EdgeInsets.all(12),
-            children: [
-              InkWell(
-                onTap: () {
-                  Navigator.pop(sheet);
-                  addSticker();
-                },
-                child: const Column(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  children: [
-                    Icon(Icons.add_photo_alternate, size: 48, color: blue),
-                    Text('اعمل ملصق'),
-                  ],
-                ),
-              ),
-              for (final d in snap.data?.docs ?? const <QueryDocumentSnapshot<Map<String, dynamic>>>[])
-                if (d.data()['data'] != null)
+        child: SizedBox(
+          height: MediaQuery.of(sheet).size.height * 0.72,
+          child: StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
+            stream: added,
+            builder: (context, snap) {
+              final docs = snap.data?.docs ??
+                  const <QueryDocumentSnapshot<Map<String, dynamic>>>[];
+
+              Widget addTile({
+                required IconData icon,
+                required String label,
+                required VoidCallback action,
+              }) =>
                   InkWell(
                     onTap: () {
                       Navigator.pop(sheet);
-                      deliver('🤪 ملصق',
-                          {'text': '', 'sticker': 'custom', 'image': d.data()['data'] as Blob});
+                      action();
                     },
-                    onLongPress: () {
-                      Navigator.pop(sheet);
-                      manage(d);
-                    },
-                    child: Padding(
-                      padding: const EdgeInsets.all(6),
-                      child: Image.memory((d.data()['data'] as Blob).bytes),
+                    borderRadius: BorderRadius.circular(16),
+                    child: Column(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        Icon(icon, size: 38, color: blue),
+                        const SizedBox(height: 5),
+                        Text(label, textAlign: TextAlign.center,
+                            style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700)),
+                      ],
                     ),
-                  ),
-              for (final sticker in all)
-                InkWell(
+                  );
+
+              Widget userSticker(QueryDocumentSnapshot<Map<String, dynamic>> d) {
+                final data = d.data();
+                final blob = data['data'] as Blob;
+                final animated = data['kind'] == 'gif';
+                return InkWell(
                   onTap: () {
                     Navigator.pop(sheet);
-                    deliver('🤪 ملصق', {'text': '', 'sticker': sticker});
+                    deliver(
+                      animated ? '🎞️ ملصق متحرك' : '🤪 ملصق',
+                      {
+                        'text': '',
+                        'sticker': animated ? 'custom_gif' : 'custom',
+                        'image': blob,
+                      },
+                    );
                   },
-                  child: FittedBox(fit: BoxFit.scaleDown, child: stickerFace(sticker)),
+                  onLongPress: () {
+                    Navigator.pop(sheet);
+                    manage(d);
+                  },
+                  borderRadius: BorderRadius.circular(14),
+                  child: Padding(
+                    padding: const EdgeInsets.all(7),
+                    child: Image.memory(blob.bytes, fit: BoxFit.contain, gaplessPlayback: true),
+                  ),
+                );
+              }
+
+              Widget assetSticker(String sticker) => InkWell(
+                    onTap: () {
+                      Navigator.pop(sheet);
+                      deliver('🤪 ملصق', {'text': '', 'sticker': sticker});
+                    },
+                    borderRadius: BorderRadius.circular(14),
+                    child: Padding(
+                      padding: const EdgeInsets.all(7),
+                      child: FittedBox(fit: BoxFit.scaleDown, child: stickerFace(sticker)),
+                    ),
+                  );
+
+              Widget grid({required bool animated, required bool all}) {
+                final saved = docs.where((d) {
+                  final data = d.data();
+                  if (data['data'] == null) return false;
+                  return all || ((data['kind'] == 'gif') == animated);
+                }).toList();
+                final assetsForTab = all
+                    ? [...builtInStatic, ...builtInAnimated, ...builtInEmojis]
+                    : (animated ? builtInAnimated : [...builtInStatic, ...builtInEmojis]);
+                final children = <Widget>[];
+                if (all || !animated) {
+                  children.add(addTile(
+                    icon: Icons.add_photo_alternate_outlined,
+                    label: 'إضافة ملصق ثابت',
+                    action: addSticker,
+                  ));
+                }
+                if (all || animated) {
+                  children.add(addTile(
+                    icon: Icons.gif_box_outlined,
+                    label: 'إضافة GIF متحرك',
+                    action: addGifSticker,
+                  ));
+                }
+                children.addAll(saved.map(userSticker));
+                children.addAll(assetsForTab.map(assetSticker));
+                return GridView.count(
+                  crossAxisCount: 3,
+                  padding: const EdgeInsets.all(12),
+                  mainAxisSpacing: 8,
+                  crossAxisSpacing: 8,
+                  children: children,
+                );
+              }
+
+              return DefaultTabController(
+                length: 3,
+                child: Column(
+                  children: [
+                    const SizedBox(height: 12),
+                    const Text('الملصقات',
+                        style: TextStyle(fontSize: 18, fontWeight: FontWeight.w900, color: navy)),
+                    const TabBar(
+                      labelColor: blue,
+                      unselectedLabelColor: grey,
+                      indicatorColor: blue,
+                      tabs: [
+                        Tab(text: 'الكل'),
+                        Tab(text: 'الثابتة'),
+                        Tab(text: 'المتحركة'),
+                      ],
+                    ),
+                    Expanded(
+                      child: TabBarView(
+                        children: [
+                          grid(animated: false, all: true),
+                          grid(animated: false, all: false),
+                          grid(animated: true, all: false),
+                        ],
+                      ),
+                    ),
+                  ],
                 ),
-            ],
+              );
+            },
           ),
         ),
       ),
@@ -4858,17 +5000,24 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
 
   Future<void> play(String id, Blob audio) async {
     try {
-      await player.stop();
       if (playing == id) {
-        setState(() => playing = null);
+        activePlaybackId = null;
+        await player.stop();
+        if (mounted) setState(() => playing = null);
         return;
       }
+      activePlaybackId = null;
+      await player.stop();
       final dir = await getTemporaryDirectory();
       final file = File('${dir.path}/play_$id.m4a');
       await file.writeAsBytes(audio.bytes);
+      if (!mounted) return;
+      activePlaybackId = id;
+      setState(() => playing = id);
       await player.play(DeviceFileSource(file.path));
-      if (mounted) setState(() => playing = id);
     } catch (e) {
+      activePlaybackId = null;
+      if (mounted) setState(() => playing = null);
       show('ما اشتغل الصوت: $e');
     }
   }
@@ -5165,7 +5314,6 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
             'ملصقات',
             () => choose(context, [
                   ('sticker', 'ملصقات', pickSticker),
-                  ('gif', 'GIF متحرك', pickGif),
                   ('sounds', 'صوتيات', pickClip),
                 ]),
             36,
