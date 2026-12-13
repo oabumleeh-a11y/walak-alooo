@@ -10,7 +10,7 @@ import 'package:firebase_core/firebase_core.dart';
 import 'package:file_selector/file_selector.dart';
 import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:audioplayers/audioplayers.dart' hide Source;
-import 'package:audio_waveforms/audio_waveforms.dart';
+import 'package:audio_waveforms/audio_waveforms.dart' hide PlayerState;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:google_mlkit_subject_segmentation/google_mlkit_subject_segmentation.dart';
@@ -433,8 +433,8 @@ class AudioWaveform extends StatelessWidget {
 
   final List<double> samples;
   final Color color;
-  final ValueListenable<Duration> position;
-  final ValueListenable<Duration> duration;
+  final ValueNotifier<Duration> position;
+  final ValueNotifier<Duration> duration;
 
   static const fallback = <double>[
     0.18, 0.28, 0.42, 0.26, 0.16, 0.34, 0.58, 0.76,
