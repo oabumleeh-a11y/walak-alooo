@@ -1182,8 +1182,16 @@ class _StatusStripState extends State<StatusStrip> {
   }
 }
 
+CollectionReference<Map<String, dynamic>> statusViews(String owner, String id) =>
+    db.collection('users').doc(owner).collection('status').doc(id).collection('views');
+
 Future<void> removeStatus(String id) async {
   final me = FirebaseAuth.instance.currentUser!.uid;
+  try {
+    for (final v in (await statusViews(me, id).get()).docs) {
+      await v.reference.delete();
+    }
+  } catch (_) {}
   try {
     await db.collection('public_status').doc(id).delete();
   } catch (_) {}
@@ -1341,6 +1349,7 @@ class StatusViewer extends StatefulWidget {
 
 class _StatusViewerState extends State<StatusViewer> with SingleTickerProviderStateMixin {
   int index = 0;
+  Stream<QuerySnapshot<Map<String, dynamic>>>? views;
   late final AnimationController progress =
       AnimationController(vsync: this, duration: const Duration(seconds: 6));
 
@@ -1351,6 +1360,64 @@ class _StatusViewerState extends State<StatusViewer> with SingleTickerProviderSt
       if (s == AnimationStatus.completed) next();
     });
     progress.forward();
+    opened();
+  }
+
+  // Mine: watch who saw it. Someone else's: record that I saw it.
+  void opened() {
+    final d = widget.items[index];
+    final owner = '${d.data()['uid']}';
+    if (widget.mine) {
+      views = statusViews(owner, d.id).orderBy('at', descending: true).snapshots();
+    } else {
+      markViewed(owner, d.id);
+    }
+  }
+
+  Future<void> markViewed(String owner, String id) async {
+    try {
+      final me = FirebaseAuth.instance.currentUser!.uid;
+      final view = statusViews(owner, id).doc(me);
+      final name = (await db.collection('users').doc(me).get()).data()?['name'] ?? '';
+      // Only the first time counts; a second write is refused by the rules.
+      await view.set({'name': name, 'at': FieldValue.serverTimestamp()});
+    } catch (_) {}
+  }
+
+  Future<void> showViewers(List<QueryDocumentSnapshot<Map<String, dynamic>>> seen) async {
+    progress.stop();
+    await showModalBottomSheet<void>(
+      context: context,
+      builder: (sheet) => SafeArea(
+        child: seen.isEmpty
+            ? const Padding(
+                padding: EdgeInsets.all(30),
+                child: Text('لسا ما حدا شافها 🦗', textAlign: TextAlign.center),
+              )
+            : ListView(
+                shrinkWrap: true,
+                children: [
+                  for (final v in seen)
+                    ListTile(
+                      leading: Avatar(
+                          Contact('${v.data()['name']}'.isEmpty ? '؟' : '${v.data()['name']}', '',
+                              '', 0, blue, false,
+                              uid: v.id),
+                          radius: 20),
+                      title: Text('${v.data()['name']}'),
+                      trailing: Text(clockTime(v.data()['at'] as Timestamp?),
+                          style: const TextStyle(color: grey)),
+                    ),
+                ],
+              ),
+      ),
+    );
+    if (mounted) progress.forward();
+  }
+
+  String clockTime(Timestamp? at) {
+    final t = at?.toDate();
+    return t == null ? '' : '${t.hour}:${t.minute.toString().padLeft(2, '0')}';
   }
 
   @override
@@ -1365,7 +1432,10 @@ class _StatusViewerState extends State<StatusViewer> with SingleTickerProviderSt
       Navigator.pop(context);
       return;
     }
-    setState(() => index++);
+    setState(() {
+      index++;
+      opened();
+    });
     progress.forward(from: 0);
   }
 
@@ -1432,6 +1502,20 @@ class _StatusViewerState extends State<StatusViewer> with SingleTickerProviderSt
                       style: const TextStyle(fontSize: 26, color: Colors.white)),
                 ),
               if (image == null) const Spacer(),
+              if (widget.mine)
+                StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
+                  key: ValueKey(d.id),
+                  stream: views,
+                  builder: (context, snap) {
+                    final seen = snap.data?.docs ?? [];
+                    return TextButton.icon(
+                      onPressed: () => showViewers(seen),
+                      icon: const Icon(Icons.visibility, color: Colors.white),
+                      label: Text('${seen.length} شافوها',
+                          style: const TextStyle(color: Colors.white, fontSize: 17)),
+                    );
+                  },
+                ),
             ],
           ),
         ),
@@ -2409,7 +2493,7 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
     '📞|ولك الووو',
     '🏃|جاي جاي',
     '😴|صحصح!',
-    '🙏|على راسي',
+    '🙆🏽‍♂️|على راسي',
     '☕|تعال عالقهوة',
     '😤|مطنشني؟',
   ];
