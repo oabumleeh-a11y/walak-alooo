@@ -30,6 +30,7 @@ jobs:
       - name: Build
         run: |
           flutter create --platforms=android --org com.walakalooo --project-name walak_alooo app
+          for f in sounds/*.mpeg clips/*.mpeg; do if [ -f "$f" ]; then mv "$f" "${f%.mpeg}.mp3"; fi; done
           cp main.dart app/lib/main.dart
           rm -rf app/test
           sed -i 's/android:label="[^"]*"/android:label="ولك الووو"/' app/android/app/src/main/AndroidManifest.xml
