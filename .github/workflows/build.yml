@@ -343,7 +343,7 @@ jobs:
             done
           fi
           cd app
-          flutter pub add firebase_core firebase_auth cloud_firestore record audioplayers path_provider image_picker firebase_messaging http file_selector google_mlkit_subject_segmentation video_player
+          flutter pub add firebase_core firebase_auth cloud_firestore record audioplayers audio_waveforms path_provider image_picker firebase_messaging http file_selector google_mlkit_subject_segmentation video_player
           cp ../icon.png icon.png
           for d in sounds clips stickers; do
             mkdir -p $d
