@@ -38,6 +38,37 @@ jobs:
           sed -i 's/<application/<application android:allowBackup="false" android:fullBackupContent="false"/' app/android/app/src/main/AndroidManifest.xml
           sed -i '/<manifest/a <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>' app/android/app/src/main/AndroidManifest.xml
           echo '<resources><string name="google_app_id">1:99013971560:android:1903e68456ee3da55c75dd</string><string name="gcm_defaultSenderId">99013971560</string><string name="google_api_key">AIzaSyCxTJ1yd2At-ZKW8Tx9i4bn8ykrwJpD8OM</string><string name="project_id">walak-alooo</string><string name="google_storage_bucket">walak-alooo.firebasestorage.app</string></resources>' > app/android/app/src/main/res/values/firebase.xml
+          RES=app/android/app/src/main/res
+          mkdir -p $RES/drawable $RES/raw
+          echo '<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="24dp" android:height="24dp" android:viewportWidth="24" android:viewportHeight="24"><path android:fillColor="#FFFFFFFF" android:pathData="M6.62,10.79c1.44,2.83 3.76,5.14 6.59,6.59l2.2,-2.2c0.27,-0.27 0.67,-0.36 1.02,-0.24 1.12,0.37 2.33,0.57 3.57,0.57 0.55,0 1,0.45 1,1V20c0,0.55 -0.45,1 -1,1 -9.39,0 -17,-7.61 -17,-17 0,-0.55 0.45,-1 1,-1h3.5c0.55,0 1,0.45 1,1 0,1.25 0.2,2.45 0.57,3.57 0.11,0.35 0.03,0.74 -0.25,1.02l-2.2,2.2z"/></vector>' > $RES/drawable/ic_notify.xml
+          sed -i 's#</application>#<meta-data android:name="com.google.firebase.messaging.default_notification_icon" android:resource="@drawable/ic_notify"/><meta-data android:name="com.google.firebase.messaging.default_notification_channel_id" android:value="walak"/></application>#' app/android/app/src/main/AndroidManifest.xml
+          echo '<resources xmlns:tools="http://schemas.android.com/tools" tools:keep="@raw/*,@drawable/ic_notify"/>' > $RES/raw/keep.xml
+          if [ -f sounds/notify.mp3 ]; then cp sounds/notify.mp3 $RES/raw/notify.mp3; fi
+          cat > app/android/app/src/main/kotlin/com/walakalooo/walak_alooo/MainActivity.kt <<'KOTLIN'
+          package com.walakalooo.walak_alooo
+
+          import android.app.NotificationChannel
+          import android.app.NotificationManager
+          import android.media.AudioAttributes
+          import android.net.Uri
+          import android.os.Build
+          import android.os.Bundle
+          import io.flutter.embedding.android.FlutterActivity
+
+          class MainActivity : FlutterActivity() {
+              override fun onCreate(savedInstanceState: Bundle?) {
+                  super.onCreate(savedInstanceState)
+                  if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                      val channel = NotificationChannel("walak", "ولك الووو", NotificationManager.IMPORTANCE_HIGH)
+                      if (resources.getIdentifier("notify", "raw", packageName) != 0) {
+                          val usage = AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_NOTIFICATION).build()
+                          channel.setSound(Uri.parse("android.resource://$packageName/raw/notify"), usage)
+                      }
+                      getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
+                  }
+              }
+          }
+          KOTLIN
           if [ -f icon.png ]; then
             for d in app/android/app/src/main/res/mipmap-*; do
               cp icon.png "$d/ic_launcher.png"
@@ -46,7 +77,12 @@ jobs:
           cd app
           flutter pub add firebase_core firebase_auth cloud_firestore record audioplayers path_provider image_picker firebase_messaging http
           cp ../icon.png icon.png
-          sed -i 's/^flutter:$/flutter:\n  assets:\n    - icon.png/' pubspec.yaml
+          for d in sounds clips stickers; do
+            mkdir -p $d
+            if [ -d ../$d ]; then cp -r ../$d/. $d/; fi
+            echo ok > $d/readme.txt
+          done
+          sed -i 's/^flutter:$/flutter:\n  assets:\n    - icon.png\n    - sounds\/\n    - clips\/\n    - stickers\//' pubspec.yaml
           flutter build apk --release
           cp build/app/outputs/flutter-apk/app-release.apk ../walak-alooo.apk
 
