@@ -204,7 +204,7 @@ class Sfx {
 
   // A file in sounds/ wins; otherwise the sound is generated here.
   static Future<void> play(String name) async {
-    final wanted = {'receive': 'notify', 'ring': 'call'}[name] ?? name;
+    final wanted = {'receive': 'notify', 'chat_in': 'receive', 'ring': 'call'}[name] ?? name;
     var asset = '';
     if (name.startsWith('clips/')) {
       asset = name;
@@ -258,6 +258,20 @@ class Sfx {
       'kiss' => [(700.0, 2600.0, 0.16, 0.25), (0.0, 0.0, 0.03, 0.0), (1800.0, 500.0, 0.05, 0.8)],
       _ => [(520.0, 560.0, 0.35, 0.0), (0.0, 0.0, 0.12, 0.0), (520.0, 560.0, 0.35, 0.0)],
     };
+    if (name == 'chat_in') {
+      // Two quiet, round notes.
+      return wrap([
+        for (var i = 0; i < rate * 0.34; i++)
+          () {
+            final t = i / rate;
+            final second = t > 0.09;
+            final local = second ? t - 0.09 : t;
+            final pitch = second ? 880.0 : 659.0;
+            final level = math.min(1.0, local / 0.01) * math.exp(-local * 16);
+            return (math.sin(2 * math.pi * pitch * local) * level * 7000).round();
+          }()
+      ]);
+    }
     final random = math.Random(7);
     final samples = <int>[];
     var phase = 0.0;
@@ -466,7 +480,7 @@ class _ProfilePageState extends State<ProfilePage> {
             .collection('users')
             .doc(user.uid)
             .set({'photo': Blob(bytes)}, SetOptions(merge: true));
-        Sfx.play('react');
+        Sfx.play('like');
         messenger.showSnackBar(const SnackBar(content: Text('شو هالحلاوة! 😍')));
       }
     } catch (e) {
@@ -908,14 +922,14 @@ class _HomePageState extends State<HomePage> {
             ? 1
             : (data['unread'] as num?)?.toInt() ?? 0;
         if (!first && count > (seen[d.id] ?? 0)) {
-          Sfx.play('receive');
+          Sfx.play(ChatRoom.open == d.id ? 'chat_in' : 'receive');
           HapticFeedback.vibrate();
           if (ChatRoom.open != d.id && mounted) {
             ScaffoldMessenger.of(context).showSnackBar(SnackBar(
               behavior: SnackBarBehavior.floating,
               content: Text(data['status'] == 'incoming'
                   ? '🤝 ${data['name']} بده يصير صاحبك'
-                  : '📞 ولك الووو! ${data['name']}: ${data['last']}'),
+                  : '💬 ولك الووو! ${data['name']}: ${data['last']}'),
             ));
           }
         }
@@ -977,6 +991,450 @@ class _HomePageState extends State<HomePage> {
           NavigationDestination(icon: Icon(Icons.call_rounded), label: 'المكالمات'),
           NavigationDestination(icon: Icon(Icons.play_circle_fill_rounded), label: 'ريلز'),
         ],
+      ),
+    );
+  }
+}
+
+const statusColors = [Color(0xFF6A3DE8), Color(0xFF0084FF), Color(0xFF00897B), Color(0xFFE64A19), Color(0xFFC2185B)];
+
+Timestamp dayAgo() => Timestamp.fromDate(DateTime.now().subtract(const Duration(hours: 24)));
+
+typedef Statuses = List<QueryDocumentSnapshot<Map<String, dynamic>>>;
+
+class StatusStrip extends StatefulWidget {
+  const StatusStrip(this.friends, {super.key});
+  final List<String> friends;
+
+  @override
+  State<StatusStrip> createState() => _StatusStripState();
+}
+
+class _StatusStripState extends State<StatusStrip> {
+  final me = FirebaseAuth.instance.currentUser!.uid;
+  final subs = <String, StreamSubscription<QuerySnapshot<Map<String, dynamic>>>>{};
+  final byUser = <String, Statuses>{};
+  Statuses everyone = [];
+  late final StreamSubscription<QuerySnapshot<Map<String, dynamic>>> public;
+
+  @override
+  void initState() {
+    super.initState();
+    public = db
+        .collection('public_status')
+        .where('at', isGreaterThan: dayAgo())
+        .orderBy('at', descending: true)
+        .limit(40)
+        .snapshots()
+        .listen((s) {
+      if (mounted) setState(() => everyone = s.docs);
+    }, onError: (_) {});
+    follow();
+    cleanUp();
+  }
+
+  void follow() {
+    final wanted = {me, ...widget.friends};
+    for (final uid in wanted) {
+      subs.putIfAbsent(
+          uid,
+          () => db
+                  .collection('users')
+                  .doc(uid)
+                  .collection('status')
+                  .where('at', isGreaterThan: dayAgo())
+                  .snapshots()
+                  .listen((s) {
+                if (mounted) setState(() => byUser[uid] = s.docs);
+              }, onError: (_) {}));
+    }
+    for (final uid in subs.keys.toList()) {
+      if (!wanted.contains(uid)) {
+        subs.remove(uid)!.cancel();
+        byUser.remove(uid);
+      }
+    }
+  }
+
+  // Old statuses are removed from the server when their owner opens the app.
+  Future<void> cleanUp() async {
+    try {
+      final old = await db
+          .collection('users')
+          .doc(me)
+          .collection('status')
+          .where('at', isLessThan: dayAgo())
+          .get();
+      for (final d in old.docs) {
+        await removeStatus(d.id);
+      }
+    } catch (_) {}
+  }
+
+  @override
+  void didUpdateWidget(StatusStrip old) {
+    super.didUpdateWidget(old);
+    follow();
+  }
+
+  @override
+  void dispose() {
+    public.cancel();
+    for (final s in subs.values) {
+      s.cancel();
+    }
+    super.dispose();
+  }
+
+  void compose() {
+    Navigator.push(context, MaterialPageRoute(builder: (_) => const StatusComposer()));
+  }
+
+  void view(String uid, String name, Statuses items) {
+    Navigator.push(context,
+        MaterialPageRoute(builder: (_) => StatusViewer(name: name, items: items, mine: uid == me)));
+  }
+
+  Widget circle(String uid, String label, bool ring, VoidCallback onTap, {Widget? badge}) {
+    return InkWell(
+      onTap: onTap,
+      child: SizedBox(
+        width: 78,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Stack(
+              children: [
+                Container(
+                  padding: const EdgeInsets.all(3),
+                  decoration: BoxDecoration(
+                    shape: BoxShape.circle,
+                    border: Border.all(color: ring ? blue : surface, width: 3),
+                  ),
+                  child: Avatar(
+                      Contact(label.isEmpty ? '؟' : label, '', '', 0, blue, false, uid: uid),
+                      radius: 26),
+                ),
+                if (badge != null) PositionedDirectional(end: 0, bottom: 0, child: badge),
+              ],
+            ),
+            Text(label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(fontSize: 12)),
+          ],
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final people = <String, Map<String, QueryDocumentSnapshot<Map<String, dynamic>>>>{};
+    final since = dayAgo();
+    for (final d in [...byUser.values.expand((list) => list), ...everyone]) {
+      final at = d.data()['at'] as Timestamp?;
+      if (at != null && at.compareTo(since) < 0) continue;
+      people.putIfAbsent('${d.data()['uid']}', () => {})[d.id] = d;
+    }
+    Statuses sorted(String uid) {
+      int when(QueryDocumentSnapshot<Map<String, dynamic>> d) =>
+          (d.data()['at'] as Timestamp?)?.millisecondsSinceEpoch ?? (1 << 52);
+      return people[uid]!.values.toList()..sort((a, b) => when(a).compareTo(when(b)));
+    }
+
+    final mine = people.containsKey(me);
+    final others = people.keys.where((u) => u != me).toList()
+      ..sort((a, b) =>
+          (widget.friends.contains(a) ? 0 : 1).compareTo(widget.friends.contains(b) ? 0 : 1));
+    return SizedBox(
+      height: 92,
+      child: ListView(
+        scrollDirection: Axis.horizontal,
+        padding: const EdgeInsets.symmetric(horizontal: 8),
+        children: [
+          circle(
+            me,
+            'حالتي',
+            mine,
+            () => mine ? view(me, 'حالتي', sorted(me)) : compose(),
+            badge: GestureDetector(
+              onTap: compose,
+              child: const CircleAvatar(
+                  radius: 11,
+                  backgroundColor: blue,
+                  child: Icon(Icons.add, size: 17, color: Colors.white)),
+            ),
+          ),
+          for (final uid in others)
+            circle(
+              uid,
+              '${sorted(uid).last.data()['name']}',
+              true,
+              () => view(uid, '${sorted(uid).last.data()['name']}', sorted(uid)),
+              badge: widget.friends.contains(uid)
+                  ? null
+                  : const Text('🌍', style: TextStyle(fontSize: 16)),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+Future<void> removeStatus(String id) async {
+  final me = FirebaseAuth.instance.currentUser!.uid;
+  try {
+    await db.collection('public_status').doc(id).delete();
+  } catch (_) {}
+  await db.collection('users').doc(me).collection('status').doc(id).delete();
+}
+
+class StatusComposer extends StatefulWidget {
+  const StatusComposer({super.key});
+
+  @override
+  State<StatusComposer> createState() => _StatusComposerState();
+}
+
+class _StatusComposerState extends State<StatusComposer> {
+  final words = TextEditingController();
+  Uint8List? picture;
+  int color = 0;
+  bool public = false;
+  bool busy = false;
+
+  @override
+  void dispose() {
+    words.dispose();
+    super.dispose();
+  }
+
+  void show(String text) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(text)));
+  }
+
+  Future<void> pick(ImageSource source) async {
+    try {
+      final picked = await ImagePicker()
+          .pickImage(source: source, maxWidth: 1080, maxHeight: 1080, imageQuality: 55);
+      if (picked == null) return;
+      final bytes = await picked.readAsBytes();
+      if (bytes.length > 700000) return show('الصورة تقيلة كتير 🐘');
+      if (mounted) setState(() => picture = bytes);
+    } catch (e) {
+      show('ما زبطت الصورة: $e');
+    }
+  }
+
+  Future<void> publish() async {
+    final text = words.text.trim();
+    final image = picture;
+    if (text.isEmpty && image == null) return show('اكتب إشي أو حط صورة 😄');
+    setState(() => busy = true);
+    try {
+      final me = FirebaseAuth.instance.currentUser!.uid;
+      final name = (await db.collection('users').doc(me).get()).data()?['name'] ?? '';
+      final own = db.collection('users').doc(me).collection('status').doc();
+      final data = {
+        'uid': me,
+        'name': name,
+        'at': FieldValue.serverTimestamp(),
+        'text': text,
+        'color': color,
+        'public': public,
+        if (image != null) 'image': Blob(image),
+      };
+      final batch = db.batch();
+      batch.set(own, data);
+      if (public) batch.set(db.collection('public_status').doc(own.id), data);
+      await batch.commit();
+      if (mounted) Navigator.pop(context);
+    } on FirebaseException catch (e) {
+      show('ما انتشرت: ${e.code}');
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final image = picture;
+    return Scaffold(
+      backgroundColor: statusColors[color],
+      appBar: AppBar(
+        backgroundColor: statusColors[color],
+        surfaceTintColor: statusColors[color],
+        foregroundColor: Colors.white,
+        title: const Text('حالة جديدة'),
+        actions: [
+          IconButton(
+              onPressed: () => setState(() => color = (color + 1) % statusColors.length),
+              icon: const Icon(Icons.palette)),
+          IconButton(
+              onPressed: () => pick(ImageSource.camera), icon: const Icon(Icons.photo_camera)),
+          IconButton(onPressed: () => pick(ImageSource.gallery), icon: const Icon(Icons.photo)),
+        ],
+      ),
+      body: SafeArea(
+        child: Column(
+          children: [
+            Expanded(
+              child: image == null
+                  ? const SizedBox()
+                  : Padding(padding: const EdgeInsets.all(12), child: Image.memory(image)),
+            ),
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 20),
+              child: TextField(
+                controller: words,
+                maxLength: 200,
+                maxLines: 3,
+                minLines: 1,
+                textAlign: TextAlign.center,
+                style: const TextStyle(fontSize: 24, color: Colors.white),
+                decoration: const InputDecoration(
+                  hintText: 'شو عندك؟ 💬',
+                  hintStyle: TextStyle(color: Colors.white70),
+                  border: InputBorder.none,
+                  counterStyle: TextStyle(color: Colors.white70),
+                ),
+              ),
+            ),
+            if (image == null) const Spacer(),
+            Container(
+              color: Colors.white,
+              padding: const EdgeInsets.all(12),
+              child: Row(
+                children: [
+                  ChoiceChip(
+                      label: const Text('أصحابي 👥'),
+                      selected: !public,
+                      onSelected: (_) => setState(() => public = false)),
+                  const SizedBox(width: 8),
+                  ChoiceChip(
+                      label: const Text('العامة 🌍'),
+                      selected: public,
+                      onSelected: (_) => setState(() => public = true)),
+                  const Spacer(),
+                  FilledButton(
+                      onPressed: busy ? null : publish, child: Text(busy ? 'لحظة...' : 'انشر 🚀')),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class StatusViewer extends StatefulWidget {
+  const StatusViewer({super.key, required this.name, required this.items, required this.mine});
+  final String name;
+  final Statuses items;
+  final bool mine;
+
+  @override
+  State<StatusViewer> createState() => _StatusViewerState();
+}
+
+class _StatusViewerState extends State<StatusViewer> with SingleTickerProviderStateMixin {
+  int index = 0;
+  late final AnimationController progress =
+      AnimationController(vsync: this, duration: const Duration(seconds: 6));
+
+  @override
+  void initState() {
+    super.initState();
+    progress.addStatusListener((s) {
+      if (s == AnimationStatus.completed) next();
+    });
+    progress.forward();
+  }
+
+  @override
+  void dispose() {
+    progress.dispose();
+    super.dispose();
+  }
+
+  void next() {
+    if (!mounted) return;
+    if (index + 1 >= widget.items.length) {
+      Navigator.pop(context);
+      return;
+    }
+    setState(() => index++);
+    progress.forward(from: 0);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final d = widget.items[index];
+    final data = d.data();
+    final image = data['image'] as Blob?;
+    final text = '${data['text'] ?? ''}';
+    final at = (data['at'] as Timestamp?)?.toDate();
+    final ago = at == null ? 0 : DateTime.now().difference(at).inMinutes;
+    final color = statusColors[((data['color'] as num?)?.toInt() ?? 0) % statusColors.length];
+    return Scaffold(
+      backgroundColor: image == null ? color : Colors.black,
+      body: SafeArea(
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: next,
+          onLongPressStart: (_) => progress.stop(),
+          onLongPressEnd: (_) => progress.forward(),
+          child: Column(
+            children: [
+              AnimatedBuilder(
+                animation: progress,
+                builder: (_, __) => LinearProgressIndicator(
+                    value: progress.value, color: Colors.white, backgroundColor: Colors.white30),
+              ),
+              ListTile(
+                title: Text('${widget.name}  ${index + 1}/${widget.items.length}',
+                    style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
+                subtitle: Text(
+                    '${ago < 60 ? 'قبل $ago دقيقة' : 'قبل ${ago ~/ 60} ساعة'}  ${data['public'] == true ? '🌍' : '👥'}',
+                    style: const TextStyle(color: Colors.white70)),
+                trailing: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    if (widget.mine)
+                      IconButton(
+                          onPressed: () async {
+                            progress.stop();
+                            final navigator = Navigator.of(context);
+                            try {
+                              await removeStatus(d.id);
+                            } catch (_) {}
+                            navigator.pop();
+                          },
+                          icon: const Icon(Icons.delete, color: Colors.white)),
+                    IconButton(
+                        onPressed: () => Navigator.pop(context),
+                        icon: const Icon(Icons.close, color: Colors.white)),
+                  ],
+                ),
+              ),
+              Expanded(
+                child: image == null
+                    ? const SizedBox()
+                    : Center(child: Image.memory(image.bytes, gaplessPlayback: true)),
+              ),
+              if (text.isNotEmpty)
+                Padding(
+                  padding: const EdgeInsets.all(24),
+                  child: Text(text,
+                      textAlign: TextAlign.center,
+                      style: const TextStyle(fontSize: 26, color: Colors.white)),
+                ),
+              if (image == null) const Spacer(),
+            ],
+          ),
+        ),
       ),
     );
   }
@@ -1102,21 +1560,31 @@ class _ChatsPageState extends State<ChatsPage> {
                   (d.containsKey('lastAt') ? 1 << 52 : 0);
               final docs = snap.data!.docs.toList()
                 ..sort((a, b) => when(b.data()).compareTo(when(a.data())));
-              if (docs.isEmpty) {
-                return const Center(
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Logo(),
-                      SizedBox(height: 16),
-                      Text('ولا صاحب؟ 😢 كبّس على البحث ودوّرلك على حدا'),
-                    ],
+              final friendIds = [
+                for (final d in docs)
+                  if (d.data()['status'] == 'friend') d.id
+              ];
+              return Column(
+                children: [
+                  StatusStrip(friendIds),
+                  Expanded(
+                    child: docs.isEmpty
+                        ? const SingleChildScrollView(
+                            child: Column(
+                              children: [
+                                SizedBox(height: 40),
+                                Logo(),
+                                SizedBox(height: 16),
+                                Text('ولا صاحب؟ 😢 كبّس على البحث ودوّرلك على حدا'),
+                              ],
+                            ),
+                          )
+                        : ListView(
+                            padding: EdgeInsets.zero,
+                            children: [for (final d in docs) person(d.id, d.data())],
+                          ),
                   ),
-                );
-              }
-              return ListView(
-                padding: EdgeInsets.zero,
-                children: [for (final d in docs) person(d.id, d.data())],
+                ],
               );
             },
           ),
@@ -1941,12 +2409,12 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
     '📞|ولك الووو',
     '🏃|جاي جاي',
     '😴|صحصح!',
-    '🫡|على راسي',
+    '🙏|على راسي',
     '☕|تعال عالقهوة',
     '😤|مطنشني؟',
   ];
 
-  static const faces = ['🤪', '😜', '🤣', '🥸', '😝', '🤓', '😏', '🙃', '🤠', '🥴', '😎', '🤡'];
+  static const faces = ['🤪', '😜', '🤣', '😋', '😝', '🤓', '😏', '🙃', '🤠', '🥴', '😎', '🤡'];
 
   String face(String clip) =>
       faces[clip.codeUnits.fold<int>(0, (a, b) => a + b) % faces.length];
@@ -2045,9 +2513,30 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
   }
 
   Future<void> addSticker() async {
+    final source = await showModalBottomSheet<ImageSource>(
+      context: context,
+      builder: (sheet) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ListTile(
+              leading: const Icon(Icons.photo_camera, color: blue),
+              title: const Text('صوّر هلأ 📸'),
+              onTap: () => Navigator.pop(sheet, ImageSource.camera),
+            ),
+            ListTile(
+              leading: const Icon(Icons.photo, color: blue),
+              title: const Text('من المعرض 🖼️'),
+              onTap: () => Navigator.pop(sheet, ImageSource.gallery),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (source == null) return;
     try {
-      final picked = await ImagePicker().pickImage(
-          source: ImageSource.gallery, maxWidth: 720, maxHeight: 720, imageQuality: 90);
+      final picked = await ImagePicker()
+          .pickImage(source: source, maxWidth: 720, maxHeight: 720, imageQuality: 90);
       if (picked == null) return;
       await editSticker(await picked.readAsBytes());
     } catch (e) {
