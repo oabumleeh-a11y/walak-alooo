@@ -427,12 +427,14 @@ class AudioWaveform extends StatelessWidget {
     super.key,
     required this.samples,
     required this.color,
+    required this.active,
     required this.position,
     required this.duration,
   });
 
   final List<double> samples;
   final Color color;
+  final bool active;
   final ValueNotifier<Duration> position;
   final ValueNotifier<Duration> duration;
 
@@ -457,7 +459,7 @@ class AudioWaveform extends StatelessWidget {
           final progress = total.inMilliseconds <= 0
               ? 0.0
               : (current.inMilliseconds / total.inMilliseconds).clamp(0.0, 1.0);
-          final activeBars = (progress * values.length).floor();
+          final activeBars = active ? (progress * values.length).floor() : 0;
           return SizedBox(
             width: 108,
             height: 32,
@@ -532,7 +534,7 @@ class _AudioCoverPulseState extends State<AudioCoverPulse>
       builder: (context, _) {
         final strength = widget.playing ? pulse.value : 0.0;
         return Transform.scale(
-          scale: 1.0 + strength * 0.012,
+          scale: 1.0 + strength * 0.025,
           child: Container(
             width: 54,
             height: 54,
@@ -542,14 +544,14 @@ class _AudioCoverPulseState extends State<AudioCoverPulse>
               color: Colors.white,
               border: Border.all(
                 color: blue.withAlpha(widget.playing ? 70 : 35),
-                width: 1.4,
+                width: 1.8,
               ),
               boxShadow: widget.playing
                   ? [
                       BoxShadow(
-                        color: blue.withAlpha(18 + (strength * 24).round()),
-                        blurRadius: 5 + strength * 5,
-                        spreadRadius: strength * 0.8,
+                        color: blue.withAlpha(34 + (strength * 36).round()),
+                        blurRadius: 7 + strength * 7,
+                        spreadRadius: 1 + strength * 1.2,
                       ),
                     ]
                   : const [],
@@ -5392,8 +5394,9 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
                       onTap: () => clip == 'custom'
                           ? playBytes(id, audio!.bytes, '${m['ext']}')
                           : playClip(id, clip),
+                      borderRadius: BorderRadius.circular(16),
                       child: Row(
-                        mainAxisSize: MainAxisSize.min,
+                        mainAxisSize: MainAxisSize.max,
                         children: [
                           Icon(playing == id ? Icons.stop_circle : Icons.play_circle_fill,
                               size: 36, color: color),
@@ -5406,17 +5409,33 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
                                     ? squarePicture(image, 48)
                                     : Text(face(id), style: const TextStyle(fontSize: 32)),
                           ),
-                          const SizedBox(width: 8),
-                          AudioWaveform(
-                            samples: waveformCache[id] ?? AudioWaveform.fallback,
-                            color: color,
-                            position: playbackPosition,
-                            duration: playbackDuration,
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: Column(
+                              mainAxisSize: MainAxisSize.min,
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  clip == 'custom' ? '${m['title']}' : clipName(clip),
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    fontSize: 14,
+                                    fontWeight: FontWeight.w700,
+                                    color: color,
+                                  ),
+                                ),
+                                const SizedBox(height: 5),
+                                AudioWaveform(
+                                  samples: waveformCache[id] ?? AudioWaveform.fallback,
+                                  color: color,
+                                  active: playing == id,
+                                  position: playbackPosition,
+                                  duration: playbackDuration,
+                                ),
+                              ],
+                            ),
                           ),
-                          const SizedBox(width: 7),
-                          Flexible(
-                              child: Text(clip == 'custom' ? '${m['title']}' : clipName(clip),
-                                  style: TextStyle(fontSize: 16, color: color))),
                         ],
                       ),
                     )
@@ -5432,6 +5451,7 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
                           AudioWaveform(
                             samples: waveformCache[id] ?? AudioWaveform.fallback,
                             color: color,
+                            active: playing == id,
                             position: playbackPosition,
                             duration: playbackDuration,
                           ),
