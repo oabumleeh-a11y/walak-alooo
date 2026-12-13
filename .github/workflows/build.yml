@@ -28,6 +28,8 @@ jobs:
           echo "gradle.taskGraph.whenReady { g -> g.allTasks.findAll { it.name.startsWith('lintVital') }.each { it.enabled = false } }" > ~/.gradle/init.d/nolint.gradle
 
       - name: Build
+        env:
+          SIGNING_KEY: ${{ secrets.SIGNING_KEY }}
         run: |
           flutter create --platforms=android --org com.walakalooo --project-name walak_alooo app
           for f in sounds/*.mpeg clips/*.mpeg; do if [ -f "$f" ]; then mv "$f" "${f%.mpeg}.mp3"; fi; done
@@ -187,7 +189,11 @@ jobs:
             echo ok > $d/readme.txt
           done
           sed -i 's/^flutter:$/flutter:\n  assets:\n    - icon.png\n    - sounds\/\n    - clips\/\n    - stickers\//' pubspec.yaml
-          flutter build apk --release
+          if [ -z "$SIGNING_KEY" ]; then echo "::error::SIGNING_KEY secret is missing"; exit 1; fi
+          printf %s "$SIGNING_KEY" | tr -d ' \r\n' | base64 -d > android/app/walak.keystore
+          keytool -list -keystore android/app/walak.keystore -storepass android -alias androiddebugkey
+          printf '\nandroid {\n    signingConfigs {\n        getByName("debug") {\n            storeFile = file("walak.keystore")\n            storePassword = "android"\n            keyAlias = "androiddebugkey"\n            keyPassword = "android"\n        }\n    }\n}\n' >> android/app/build.gradle.kts
+          flutter build apk --release --build-number=${{ github.run_number }}
           cp build/app/outputs/flutter-apk/app-release.apk ../walak-alooo.apk
 
       - name: Release
