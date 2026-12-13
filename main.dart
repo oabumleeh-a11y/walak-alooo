@@ -40,6 +40,7 @@ const blue = Color(0xFF1890FF);
 const navy = Color(0xFF0E1C38);
 const navy2 = Color(0xFF1C2F55);
 const paper = Color(0xFFE9EFF9);
+const lightNavy = Color(0xFF3D5E99);
 const orange = Color(0xFFFF5722);
 const yellow = Color(0xFFFFB700);
 const ink = Color(0xFF122345);
@@ -571,7 +572,10 @@ class _ProfilePageState extends State<ProfilePage> {
             ListTile(
               leading: tile(icon, 40),
               title: Text(label),
-              onTap: () => soon(context, label),
+              onTap: () => label == 'الخصوصية'
+                  ? Navigator.push(
+                      context, MaterialPageRoute(builder: (_) => const PrivacyPage()))
+                  : soon(context, label),
             ),
           const Divider(),
           TextButton.icon(
@@ -584,6 +588,7 @@ class _ProfilePageState extends State<ProfilePage> {
                     .delete()
                     .timeout(const Duration(seconds: 5));
               } catch (_) {}
+              await Presence.hide().timeout(const Duration(seconds: 3), onTimeout: () {});
               navigator.popUntil((route) => route.isFirst);
               await FirebaseAuth.instance.signOut();
             },
@@ -932,6 +937,160 @@ class _AuthPageState extends State<AuthPage> {
   }
 }
 
+// "Active now" and last seen. Whoever hides theirs cannot see other people's.
+class Presence {
+  static final sharing = ValueNotifier<bool>(true);
+
+  static DocumentReference<Map<String, dynamic>> of(String uid) =>
+      db.collection('presence').doc(uid);
+
+  static Future<void> beat(bool online) async {
+    final me = FirebaseAuth.instance.currentUser?.uid;
+    if (me == null || !sharing.value) return;
+    try {
+      await of(me).set({'online': online, 'at': FieldValue.serverTimestamp()});
+    } catch (_) {}
+  }
+
+  static Future<void> hide() async {
+    final me = FirebaseAuth.instance.currentUser?.uid;
+    if (me == null) return;
+    try {
+      await of(me).delete();
+    } catch (_) {}
+  }
+}
+
+class Active extends StatefulWidget {
+  const Active(this.uid, {super.key, required this.builder});
+  final String uid;
+  final Widget Function(BuildContext context, bool online, DateTime? seen) builder;
+
+  @override
+  State<Active> createState() => _ActiveState();
+}
+
+class _ActiveState extends State<Active> {
+  StreamSubscription<DocumentSnapshot<Map<String, dynamic>>>? sub;
+  Timer? clock;
+  Map<String, dynamic>? data;
+
+  void follow() {
+    sub?.cancel();
+    sub = null;
+    if (!Presence.sharing.value) {
+      if (mounted) setState(() => data = null);
+      return;
+    }
+    sub = Presence.of(widget.uid).snapshots().listen((d) {
+      if (mounted) setState(() => data = d.data());
+    }, onError: (_) {
+      if (mounted) setState(() => data = null);
+    });
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    follow();
+    Presence.sharing.addListener(follow);
+    // Someone whose app was killed stops counting as active after a while.
+    clock = Timer.periodic(const Duration(seconds: 30), (_) => setState(() {}));
+  }
+
+  @override
+  void didUpdateWidget(Active old) {
+    super.didUpdateWidget(old);
+    if (old.uid != widget.uid) {
+      data = null;
+      follow();
+    }
+  }
+
+  @override
+  void dispose() {
+    Presence.sharing.removeListener(follow);
+    clock?.cancel();
+    sub?.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final at = (data?['at'] as Timestamp?)?.toDate();
+    final online = data?['online'] == true &&
+        at != null &&
+        DateTime.now().difference(at) < const Duration(minutes: 3);
+    return widget.builder(context, online, at);
+  }
+}
+
+String lastSeen(DateTime at) {
+  final now = DateTime.now();
+  final clock = '${at.hour}:${at.minute.toString().padLeft(2, '0')}';
+  final today = at.year == now.year && at.month == now.month && at.day == now.day;
+  return today ? 'آخر ظهور $clock' : 'آخر ظهور ${at.day}/${at.month} - $clock';
+}
+
+Widget dotted(Widget picture, bool online) => Stack(
+      children: [
+        picture,
+        if (online)
+          PositionedDirectional(
+            end: 0,
+            bottom: 0,
+            child: Container(
+              width: 15,
+              height: 15,
+              decoration: BoxDecoration(
+                color: const Color(0xFF31D158),
+                shape: BoxShape.circle,
+                border: Border.all(color: Colors.white, width: 2.5),
+              ),
+            ),
+          ),
+      ],
+    );
+
+class PrivacyPage extends StatelessWidget {
+  const PrivacyPage({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    final me = FirebaseAuth.instance.currentUser!.uid;
+    return Scaffold(
+      appBar: AppBar(title: const Text('الخصوصية 🔒')),
+      body: ValueListenableBuilder<bool>(
+        valueListenable: Presence.sharing,
+        builder: (context, on, _) => ListView(
+          children: [
+            SwitchListTile(
+              value: on,
+              activeColor: orange,
+              title: const Text('أظهر نشاطي وآخر ظهور 🟢'),
+              subtitle: const Text(
+                  'بيشوفه أصحابك بس. إذا طفيته، ما بتقدر إنت كمان تشوف نشاطهم.'),
+              onChanged: (value) async {
+                try {
+                  await db
+                      .collection('users')
+                      .doc(me)
+                      .set({'showActive': value}, SetOptions(merge: true));
+                } on FirebaseException catch (e) {
+                  if (context.mounted) {
+                    ScaffoldMessenger.of(context)
+                        .showSnackBar(SnackBar(content: Text('ما زبط: ${e.code}')));
+                  }
+                }
+              },
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
 class HomePage extends StatefulWidget {
   const HomePage({super.key});
 
@@ -939,7 +1098,9 @@ class HomePage extends StatefulWidget {
   State<HomePage> createState() => _HomePageState();
 }
 
-class _HomePageState extends State<HomePage> {
+class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
+  Timer? heart;
+  late final StreamSubscription<DocumentSnapshot<Map<String, dynamic>>> privacy;
   int index = 0;
   final seen = <String, int>{};
   final photos = <String, StreamSubscription<DocumentSnapshot<Map<String, dynamic>>>>{};
@@ -950,6 +1111,16 @@ class _HomePageState extends State<HomePage> {
   void initState() {
     super.initState();
     final me = FirebaseAuth.instance.currentUser!.uid;
+    WidgetsBinding.instance.addObserver(this);
+    privacy = db.collection('users').doc(me).snapshots().listen((d) {
+      final on = d.data()?['showActive'] != false;
+      Presence.sharing.value = on;
+      on ? Presence.beat(true) : Presence.hide();
+    }, onError: (_) {});
+    heart = Timer.periodic(const Duration(seconds: 60), (_) {
+      final state = WidgetsBinding.instance.lifecycleState;
+      if (state == null || state == AppLifecycleState.resumed) Presence.beat(true);
+    });
     alerts = db.collection('users').doc(me).collection('friends').snapshots().listen((snap) {
       for (final d in snap.docs) {
         final data = d.data();
@@ -984,6 +1155,12 @@ class _HomePageState extends State<HomePage> {
     }, onError: (_) {});
   }
 
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) Presence.beat(true);
+    if (state == AppLifecycleState.paused) Presence.beat(false);
+  }
+
   Future<void> markDelivered(String me, String other) async {
     try {
       final ids = [me, other]..sort();
@@ -1015,6 +1192,9 @@ class _HomePageState extends State<HomePage> {
       photo.cancel();
     }
     alerts.cancel();
+    privacy.cancel();
+    heart?.cancel();
+    WidgetsBinding.instance.removeObserver(this);
     super.dispose();
   }
 
@@ -2401,11 +2581,16 @@ class _ChatsPageState extends State<ChatsPage> {
               GestureDetector(
                 onTap: () => Navigator.push(
                     context, MaterialPageRoute(builder: (_) => const ProfilePage())),
-                child: Avatar(
-                    Contact(FirebaseAuth.instance.currentUser!.email!.toUpperCase(), '', '', 0,
-                        blue, false,
-                        uid: me),
-                    radius: 20),
+                child: Container(
+                  padding: const EdgeInsets.all(5),
+                  decoration: BoxDecoration(
+                      color: lightNavy, borderRadius: BorderRadius.circular(22)),
+                  child: Avatar(
+                      Contact(FirebaseAuth.instance.currentUser!.email!.toUpperCase(), '', '', 0,
+                          blue, false,
+                          uid: me),
+                      radius: 27),
+                ),
               ),
             ],
           ),
@@ -2499,7 +2684,10 @@ class _ChatsPageState extends State<ChatsPage> {
 
     return ListTile(
         contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 4),
-        leading: Avatar(c, radius: 28),
+        leading: status == 'friend'
+            ? Active(uid,
+                builder: (context, online, _) => dotted(Avatar(c, radius: 28), online))
+            : Avatar(c, radius: 28),
         title: Text(c.name,
             style: TextStyle(
                 fontSize: 17, fontWeight: unread > 0 ? FontWeight.w900 : FontWeight.w500)),
@@ -4266,25 +4454,41 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
                 onTap: openProfile,
                 child: Row(
                   children: [
-                    Avatar(c, radius: 18),
+                    Container(
+                      padding: const EdgeInsets.all(3),
+                      decoration:
+                          const BoxDecoration(color: lightNavy, shape: BoxShape.circle),
+                      child: Active(widget.uid,
+                          builder: (context, online, _) =>
+                              dotted(Avatar(c, radius: 22), online)),
+                    ),
                     const SizedBox(width: 8),
                     Expanded(
                       child: StreamBuilder<DocumentSnapshot<Map<String, dynamic>>>(
                         stream: about,
                         builder: (context, snap) {
                           final bio = '${snap.data?.data()?['bio'] ?? ''}';
-                          return Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(c.name,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: const TextStyle(fontSize: 18)),
-                              if (bio.isNotEmpty)
-                                Text(bio,
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: const TextStyle(fontSize: 12, color: Colors.white70)),
-                            ],
+                          return Active(
+                            widget.uid,
+                            builder: (context, online, seen) {
+                              final note = online
+                                  ? 'نشط الآن 🟢'
+                                  : (seen != null ? lastSeen(seen) : bio);
+                              return Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(c.name,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: const TextStyle(fontSize: 18)),
+                                  if (note.isNotEmpty)
+                                    Text(note,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: const TextStyle(
+                                            fontSize: 12, color: Colors.white70)),
+                                ],
+                              );
+                            },
                           );
                         },
                       ),
