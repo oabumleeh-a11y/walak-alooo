@@ -17,6 +17,7 @@ import 'package:http/http.dart' as http;
 import 'package:image_picker/image_picker.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:record/record.dart';
+import 'package:video_player/video_player.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -996,6 +997,181 @@ class _HomePageState extends State<HomePage> {
   }
 }
 
+const native = MethodChannel('walak/media');
+const partSize = 700000;
+const maxVideo = 12000000;
+const maxFile = 10000000;
+
+// Big things are cut into parts, each one a small document.
+Future<void> uploadParts(CollectionReference<Map<String, dynamic>> parts, Uint8List bytes,
+    void Function(double) progress) async {
+  final me = FirebaseAuth.instance.currentUser!.uid;
+  final count = (bytes.length / partSize).ceil();
+  for (var i = 0; i < count; i++) {
+    final end = math.min(bytes.length, (i + 1) * partSize);
+    await parts.doc('$i'.padLeft(3, '0')).set({
+      'from': me,
+      'data': Blob(Uint8List.sublistView(bytes, i * partSize, end)),
+    }).timeout(const Duration(seconds: 90));
+    progress((i + 1) / count);
+  }
+}
+
+Future<void> deleteParts(CollectionReference<Map<String, dynamic>> parts) async {
+  for (final d in (await parts.get()).docs) {
+    await d.reference.delete();
+  }
+}
+
+// Downloads once, then opens from the phone.
+Future<File> fetchParts(CollectionReference<Map<String, dynamic>> parts, String name, int size) async {
+  final dir = Directory('${(await getApplicationSupportDirectory()).path}/media');
+  await dir.create(recursive: true);
+  final file = File('${dir.path}/$name');
+  if (await file.exists() && await file.length() == size) return file;
+  final docs = (await parts.get()).docs.toList()..sort((a, b) => a.id.compareTo(b.id));
+  final bytes = BytesBuilder();
+  for (final d in docs) {
+    bytes.add((d.data()['data'] as Blob).bytes);
+  }
+  if (bytes.length != size) throw 'الملف ناقص';
+  await file.writeAsBytes(bytes.takeBytes());
+  return file;
+}
+
+class Video {
+  Video(this.bytes, this.thumb);
+  final Uint8List bytes;
+  final Uint8List? thumb;
+}
+
+// Shrinks a video on the phone before it is sent.
+Future<Video> prepareVideo(String path, {int seconds = 90}) async {
+  final info = await native.invokeMapMethod<String, dynamic>('info', {'path': path});
+  // Phones often record a fraction over the limit.
+  if (((info?['ms'] as int?) ?? 0) > seconds * 1000 + 1500) {
+    throw 'الفيديو طويل، أقصى إشي $seconds ثانية ✂️';
+  }
+  final dir = await getTemporaryDirectory();
+  var ready = '${dir.path}/small_${DateTime.now().millisecondsSinceEpoch}.mp4';
+  try {
+    await native.invokeMethod('compress', {'input': path, 'output': ready});
+    // A clip that was already small can come out bigger.
+    if (await File(ready).length() > await File(path).length()) ready = path;
+  } catch (_) {
+    ready = path;
+  }
+  if (await File(ready).length() > maxVideo) throw 'الفيديو تقيل كتير، قصّره شوي ✂️';
+  return Video(await File(ready).readAsBytes(), info?['thumb'] as Uint8List?);
+}
+
+class VideoBox extends StatefulWidget {
+  const VideoBox(this.file, {super.key, this.paused, this.onReady});
+  final File file;
+  final ValueNotifier<bool>? paused;
+  final void Function(Duration)? onReady;
+
+  @override
+  State<VideoBox> createState() => _VideoBoxState();
+}
+
+class _VideoBoxState extends State<VideoBox> {
+  late final VideoPlayerController video = VideoPlayerController.file(widget.file);
+
+  void follow() {
+    if (!video.value.isInitialized) return;
+    widget.paused?.value == true ? video.pause() : video.play();
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    widget.paused?.addListener(follow);
+    video.initialize().then((_) {
+      if (!mounted) return;
+      setState(() {});
+      widget.onReady?.call(video.value.duration);
+      if (widget.paused?.value != true) video.play();
+    }).catchError((_) {});
+  }
+
+  @override
+  void dispose() {
+    widget.paused?.removeListener(follow);
+    video.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (!video.value.isInitialized) {
+      return const Center(child: CircularProgressIndicator(color: Colors.white));
+    }
+    return Center(
+        child: AspectRatio(aspectRatio: video.value.aspectRatio, child: VideoPlayer(video)));
+  }
+}
+
+class VideoPage extends StatefulWidget {
+  const VideoPage(this.file, {super.key});
+  final File file;
+
+  @override
+  State<VideoPage> createState() => _VideoPageState();
+}
+
+class _VideoPageState extends State<VideoPage> {
+  final paused = ValueNotifier(false);
+  int round = 0;
+
+  @override
+  void dispose() {
+    paused.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      backgroundColor: Colors.black,
+      appBar: AppBar(
+        backgroundColor: Colors.black,
+        foregroundColor: Colors.white,
+        actions: [
+          IconButton(
+              onPressed: () => setState(() {
+                    paused.value = false;
+                    round++;
+                  }),
+              icon: const Icon(Icons.replay)),
+          IconButton(
+              onPressed: () async {
+                final messenger = ScaffoldMessenger.of(context);
+                paused.value = true;
+                try {
+                  await native.invokeMethod('save', {
+                    'path': widget.file.path,
+                    'name': 'walak_${DateTime.now().millisecondsSinceEpoch}.mp4',
+                    'open': false,
+                  });
+                  messenger.showSnackBar(const SnackBar(content: Text('انحفظ بالتنزيلات 📥')));
+                } catch (_) {
+                  messenger.showSnackBar(const SnackBar(content: Text('ما قدرت أحفظه')));
+                }
+              },
+              icon: const Icon(Icons.download)),
+        ],
+      ),
+      body: SafeArea(
+        child: GestureDetector(
+          onTap: () => paused.value = !paused.value,
+          child: VideoBox(widget.file, key: ValueKey(round), paused: paused),
+        ),
+      ),
+    );
+  }
+}
+
 const statusColors = [Color(0xFF6A3DE8), Color(0xFF0084FF), Color(0xFF00897B), Color(0xFFE64A19), Color(0xFFC2185B)];
 
 Timestamp dayAgo() => Timestamp.fromDate(DateTime.now().subtract(const Duration(hours: 24)));
@@ -1193,6 +1369,15 @@ Future<void> removeStatus(String id) async {
     }
   } catch (_) {}
   try {
+    final data = (await db.collection('users').doc(me).collection('status').doc(id).get()).data();
+    final video = data?['video'] as String?;
+    if (video != null) {
+      final media = db.collection('users').doc(me).collection('media').doc(video);
+      await deleteParts(media.collection('parts'));
+      await media.delete();
+    }
+  } catch (_) {}
+  try {
     await db.collection('public_status').doc(id).delete();
   } catch (_) {}
   await db.collection('users').doc(me).collection('status').doc(id).delete();
@@ -1208,6 +1393,8 @@ class StatusComposer extends StatefulWidget {
 class _StatusComposerState extends State<StatusComposer> {
   final words = TextEditingController();
   Uint8List? picture;
+  Video? video;
+  double? progress;
   int color = 0;
   bool public = false;
   bool busy = false;
@@ -1230,22 +1417,87 @@ class _StatusComposerState extends State<StatusComposer> {
       if (picked == null) return;
       final bytes = await picked.readAsBytes();
       if (bytes.length > 700000) return show('الصورة تقيلة كتير 🐘');
-      if (mounted) setState(() => picture = bytes);
+      if (mounted) {
+        setState(() {
+          picture = bytes;
+          video = null;
+        });
+      }
     } catch (e) {
       show('ما زبطت الصورة: $e');
     }
   }
 
+  Future<void> pickVideo(ImageSource source) async {
+    try {
+      final picked =
+          await ImagePicker().pickVideo(source: source, maxDuration: const Duration(seconds: 30));
+      if (picked == null || !mounted) return;
+      setState(() => busy = true);
+      final ready = await prepareVideo(picked.path, seconds: 30);
+      if (mounted) {
+        setState(() {
+          video = ready;
+          picture = ready.thumb;
+        });
+      }
+    } catch (e) {
+      show('$e');
+    }
+    if (mounted) setState(() => busy = false);
+  }
+
+  void chooseVideo() {
+    showModalBottomSheet<void>(
+      context: context,
+      builder: (sheet) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ListTile(
+              leading: const Icon(Icons.videocam, color: blue),
+              title: const Text('صوّر فيديو 🎥'),
+              onTap: () {
+                Navigator.pop(sheet);
+                pickVideo(ImageSource.camera);
+              },
+            ),
+            ListTile(
+              leading: const Icon(Icons.video_library, color: blue),
+              title: const Text('من المعرض 🎬'),
+              onTap: () {
+                Navigator.pop(sheet);
+                pickVideo(ImageSource.gallery);
+              },
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   Future<void> publish() async {
     final text = words.text.trim();
     final image = picture;
-    if (text.isEmpty && image == null) return show('اكتب إشي أو حط صورة 😄');
+    final film = video;
+    if (text.isEmpty && image == null && film == null) return show('اكتب إشي أو حط صورة 😄');
     setState(() => busy = true);
     try {
       final me = FirebaseAuth.instance.currentUser!.uid;
       final name = (await db.collection('users').doc(me).get()).data()?['name'] ?? '';
       final own = db.collection('users').doc(me).collection('status').doc();
+      String? videoId;
+      if (film != null) {
+        final media = db.collection('users').doc(me).collection('media').doc();
+        await media.set({'public': public});
+        await uploadParts(media.collection('parts'), film.bytes, (p) {
+          if (mounted) setState(() => progress = p);
+        });
+        videoId = media.id;
+      }
       final data = {
+        if (videoId != null) 'video': videoId,
+        if (videoId != null) 'size': film!.bytes.length,
         'uid': me,
         'name': name,
         'at': FieldValue.serverTimestamp(),
@@ -1259,8 +1511,8 @@ class _StatusComposerState extends State<StatusComposer> {
       if (public) batch.set(db.collection('public_status').doc(own.id), data);
       await batch.commit();
       if (mounted) Navigator.pop(context);
-    } on FirebaseException catch (e) {
-      show('ما انتشرت: ${e.code}');
+    } catch (e) {
+      show('ما انتشرت: ${e is FirebaseException ? e.code : e}');
       if (mounted) setState(() => busy = false);
     }
   }
@@ -1282,6 +1534,7 @@ class _StatusComposerState extends State<StatusComposer> {
           IconButton(
               onPressed: () => pick(ImageSource.camera), icon: const Icon(Icons.photo_camera)),
           IconButton(onPressed: () => pick(ImageSource.gallery), icon: const Icon(Icons.photo)),
+          IconButton(onPressed: busy ? null : chooseVideo, icon: const Icon(Icons.videocam)),
         ],
       ),
       body: SafeArea(
@@ -1290,8 +1543,19 @@ class _StatusComposerState extends State<StatusComposer> {
             Expanded(
               child: image == null
                   ? const SizedBox()
-                  : Padding(padding: const EdgeInsets.all(12), child: Image.memory(image)),
+                  : Padding(
+                      padding: const EdgeInsets.all(12),
+                      child: Stack(
+                        alignment: Alignment.center,
+                        children: [
+                          Image.memory(image),
+                          if (video != null)
+                            const Icon(Icons.play_circle_fill, size: 64, color: Colors.white),
+                        ],
+                      ),
+                    ),
             ),
+            if (busy) LinearProgressIndicator(value: progress, color: Colors.white),
             Padding(
               padding: const EdgeInsets.symmetric(horizontal: 20),
               child: TextField(
@@ -1350,6 +1614,8 @@ class StatusViewer extends StatefulWidget {
 class _StatusViewerState extends State<StatusViewer> with SingleTickerProviderStateMixin {
   int index = 0;
   Stream<QuerySnapshot<Map<String, dynamic>>>? views;
+  final paused = ValueNotifier(false);
+  final films = <String, Future<File>>{};
   late final AnimationController progress =
       AnimationController(vsync: this, duration: const Duration(seconds: 6));
 
@@ -1359,13 +1625,38 @@ class _StatusViewerState extends State<StatusViewer> with SingleTickerProviderSt
     progress.addStatusListener((s) {
       if (s == AnimationStatus.completed) next();
     });
-    progress.forward();
     opened();
+  }
+
+  Future<File> film(QueryDocumentSnapshot<Map<String, dynamic>> d) => films.putIfAbsent(d.id, () {
+        final data = d.data();
+        final parts = db
+            .collection('users')
+            .doc('${data['uid']}')
+            .collection('media')
+            .doc('${data['video']}')
+            .collection('parts');
+        return fetchParts(parts, '${data['video']}.mp4', (data['size'] as num).toInt());
+      });
+
+  // A video sets its own length once it is ready.
+  void videoReady(String id, Duration length) {
+    if (!mounted || widget.items[index].id != id) return;
+    progress.duration = length > Duration.zero ? length : const Duration(seconds: 6);
+    progress.forward(from: 0);
   }
 
   // Mine: watch who saw it. Someone else's: record that I saw it.
   void opened() {
     final d = widget.items[index];
+    paused.value = false;
+    if (d.data()['video'] == null) {
+      progress.duration = const Duration(seconds: 6);
+      progress.forward(from: 0);
+    } else {
+      progress.stop();
+      progress.value = 0;
+    }
     final owner = '${d.data()['uid']}';
     if (widget.mine) {
       views = statusViews(owner, d.id).orderBy('at', descending: true).snapshots();
@@ -1384,8 +1675,19 @@ class _StatusViewerState extends State<StatusViewer> with SingleTickerProviderSt
     } catch (_) {}
   }
 
-  Future<void> showViewers(List<QueryDocumentSnapshot<Map<String, dynamic>>> seen) async {
+  void hold() {
     progress.stop();
+    paused.value = true;
+  }
+
+  void resume() {
+    paused.value = false;
+    // A video still loading starts the bar itself.
+    if (widget.items[index].data()['video'] == null || progress.value > 0) progress.forward();
+  }
+
+  Future<void> showViewers(List<QueryDocumentSnapshot<Map<String, dynamic>>> seen) async {
+    hold();
     await showModalBottomSheet<void>(
       context: context,
       builder: (sheet) => SafeArea(
@@ -1412,7 +1714,7 @@ class _StatusViewerState extends State<StatusViewer> with SingleTickerProviderSt
               ),
       ),
     );
-    if (mounted) progress.forward();
+    if (mounted) resume();
   }
 
   String clockTime(Timestamp? at) {
@@ -1423,6 +1725,7 @@ class _StatusViewerState extends State<StatusViewer> with SingleTickerProviderSt
   @override
   void dispose() {
     progress.dispose();
+    paused.dispose();
     super.dispose();
   }
 
@@ -1436,7 +1739,6 @@ class _StatusViewerState extends State<StatusViewer> with SingleTickerProviderSt
       index++;
       opened();
     });
-    progress.forward(from: 0);
   }
 
   @override
@@ -1454,8 +1756,8 @@ class _StatusViewerState extends State<StatusViewer> with SingleTickerProviderSt
         child: GestureDetector(
           behavior: HitTestBehavior.opaque,
           onTap: next,
-          onLongPressStart: (_) => progress.stop(),
-          onLongPressEnd: (_) => progress.forward(),
+          onLongPressStart: (_) => hold(),
+          onLongPressEnd: (_) => resume(),
           child: Column(
             children: [
               AnimatedBuilder(
@@ -1490,9 +1792,26 @@ class _StatusViewerState extends State<StatusViewer> with SingleTickerProviderSt
                 ),
               ),
               Expanded(
-                child: image == null
-                    ? const SizedBox()
-                    : Center(child: Image.memory(image.bytes, gaplessPlayback: true)),
+                child: data['video'] != null
+                    ? FutureBuilder<File>(
+                        key: ValueKey('video-${d.id}'),
+                        future: film(d),
+                        builder: (context, snap) {
+                          final file = snap.data;
+                          if (file != null) {
+                            return VideoBox(file,
+                                paused: paused, onReady: (length) => videoReady(d.id, length));
+                          }
+                          return Center(
+                              child: snap.hasError
+                                  ? const Text('ما نزل الفيديو 😕',
+                                      style: TextStyle(color: Colors.white))
+                                  : const CircularProgressIndicator(color: Colors.white));
+                        },
+                      )
+                    : image == null
+                        ? const SizedBox()
+                        : Center(child: Image.memory(image.bytes, gaplessPlayback: true)),
               ),
               if (text.isNotEmpty)
                 Padding(
@@ -1501,7 +1820,7 @@ class _StatusViewerState extends State<StatusViewer> with SingleTickerProviderSt
                       textAlign: TextAlign.center,
                       style: const TextStyle(fontSize: 26, color: Colors.white)),
                 ),
-              if (image == null) const Spacer(),
+              if (image == null && data['video'] == null) const Spacer(),
               if (widget.mine)
                 StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
                   key: ValueKey(d.id),
@@ -2482,6 +2801,8 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
   String preview(Map<String, dynamic> m) {
     if (m['audio'] != null) return '🎤 رسالة صوتية';
     if (m['sticker'] != null) return '🤪 ملصق';
+    if (m['kind'] == 'video') return '🎬 فيديو';
+    if (m['file'] != null) return '📎 ${m['name']}';
     if (m['image'] != null) return '📷 صورة';
     if (m['clip'] != null) return '🗣️ 😜';
     return '${m['text']}';
@@ -2754,6 +3075,122 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
     if (draft.send) await sendOwnClip(draft.data);
   }
 
+  late final files =
+      db.collection('chats').doc(([me, widget.uid]..sort()).join('_')).collection('files');
+  double? uploading;
+  final loading = <String>{};
+
+  Future<void> sendBig(String kind, String name, Uint8List bytes, Uint8List? thumb) async {
+    final id = messages.doc().id;
+    try {
+      await uploadParts(files.doc(id).collection('parts'), bytes, (p) {
+        if (mounted) setState(() => uploading = p);
+      });
+      await deliver(kind == 'video' ? '🎬 فيديو' : '📎 $name', {
+        'text': '',
+        'file': id,
+        'kind': kind,
+        'name': name,
+        'size': bytes.length,
+        if (thumb != null) 'thumb': Blob(thumb),
+      });
+    } catch (e) {
+      show('ما انبعت: ${e is FirebaseException ? e.code : e}');
+    }
+  }
+
+  Future<void> sendVideo(ImageSource source) async {
+    if (uploading != null) return show('استنى اللي قبله يخلص ⏳');
+    try {
+      final picked =
+          await ImagePicker().pickVideo(source: source, maxDuration: const Duration(seconds: 90));
+      if (picked == null || !mounted) return;
+      setState(() => uploading = 0);
+      final video = await prepareVideo(picked.path);
+      await sendBig('video', 'video.mp4', video.bytes, video.thumb);
+    } catch (e) {
+      show('$e');
+    }
+    if (mounted) setState(() => uploading = null);
+  }
+
+  Future<void> sendFile() async {
+    if (uploading != null) return show('استنى اللي قبله يخلص ⏳');
+    try {
+      final picked = await openFile();
+      if (picked == null || !mounted) return;
+      if (await picked.length() > maxFile) return show('أقصى حجم للملف 10 ميجا 🐘');
+      setState(() => uploading = 0);
+      await sendBig('file', picked.name.isEmpty ? 'file' : picked.name, await picked.readAsBytes(), null);
+    } catch (e) {
+      show('ما زبط الملف: $e');
+    }
+    if (mounted) setState(() => uploading = null);
+  }
+
+  Future<void> openBig(Map<String, dynamic> m) async {
+    final id = '${m['file']}';
+    if (!loading.add(id)) return;
+    setState(() {});
+    try {
+      final name = '${m['name']}'.replaceAll(RegExp(r'[\\/:]'), '_');
+      final ending = name.contains('.') ? name.substring(name.lastIndexOf('.')) : '';
+      final file = await fetchParts(
+          files.doc(id).collection('parts'), '$id$ending', (m['size'] as num).toInt());
+      if (!mounted) return;
+      if (m['kind'] == 'video') {
+        await Navigator.push(context, MaterialPageRoute(builder: (_) => VideoPage(file)));
+      } else {
+        final opened = await native
+            .invokeMethod<bool>('save', {'path': file.path, 'name': name, 'open': true});
+        if (opened != true) show('انحفظ بالتنزيلات 📥');
+      }
+    } catch (e) {
+      show('ما نزل: ${e is FirebaseException ? e.code : e}');
+    } finally {
+      loading.remove(id);
+      if (mounted) setState(() {});
+    }
+  }
+
+  Widget bigBubble(Map<String, dynamic> m, Color color) {
+    final busy = loading.contains('${m['file']}');
+    final size = '${((m['size'] as num) / 1000000).toStringAsFixed(1)} ميجا';
+    final thumb = m['thumb'] as Blob?;
+    return InkWell(
+      onTap: () => openBig(m),
+      child: m['kind'] == 'video'
+          ? Stack(
+              alignment: Alignment.center,
+              children: [
+                ClipRRect(
+                  borderRadius: BorderRadius.circular(12),
+                  child: thumb == null
+                      ? Container(width: 220, height: 140, color: Colors.black)
+                      : Image.memory(thumb.bytes, width: 220, gaplessPlayback: true),
+                ),
+                busy
+                    ? const CircularProgressIndicator(color: Colors.white)
+                    : const Icon(Icons.play_circle_fill, size: 56, color: Colors.white),
+              ],
+            )
+          : Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                busy
+                    ? SizedBox(
+                        width: 30, height: 30, child: CircularProgressIndicator(color: color))
+                    : Icon(Icons.insert_drive_file, size: 34, color: color),
+                const SizedBox(width: 10),
+                Flexible(
+                  child: Text('${m['name']}\n$size',
+                      style: TextStyle(fontSize: 14, color: color)),
+                ),
+              ],
+            ),
+    );
+  }
+
   Widget squarePicture(Blob picture, double size) => ClipRRect(
         borderRadius: BorderRadius.circular(size / 4),
         child: Image.memory(picture.bytes,
@@ -2840,6 +3277,10 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
           children: [
             item(sheet, Icons.photo_camera, 'صوّر هلأ 📸', () => sendPhoto(ImageSource.camera)),
             item(sheet, Icons.photo, 'من المعرض 🖼️', () => sendPhoto(ImageSource.gallery)),
+            item(sheet, Icons.videocam, 'صوّر فيديو 🎥', () => sendVideo(ImageSource.camera)),
+            item(sheet, Icons.video_library, 'فيديو من المعرض 🎬',
+                () => sendVideo(ImageSource.gallery)),
+            item(sheet, Icons.attach_file, 'ملف 📎', sendFile),
             item(sheet, Icons.emoji_emotions, 'ملصقات 🤪', pickSticker),
           ],
         ),
@@ -2944,10 +3385,19 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
 
   Future<void> unsend(String id) async {
     final last = latestDocs.isNotEmpty && latestDocs.first.id == id;
+    String? file;
+    for (final d in latestDocs) {
+      if (d.id == id) file = d.data()['file'] as String?;
+    }
     try {
       await messages.doc(id).delete();
     } on FirebaseException catch (_) {
       return show('فات الأوان، شافها 👀');
+    }
+    if (file != null) {
+      try {
+        await deleteParts(files.doc(file).collection('parts'));
+      } catch (_) {}
     }
     try {
       final note = {'last': '🚫 انحذفت رسالة', 'lastFrom': me};
@@ -3097,7 +3547,9 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
                         style: TextStyle(fontSize: 13, color: color.withAlpha(190)),
                       ),
                     ),
-                  if (image != null && sticker == null && clip == null)
+                  if (m['file'] != null)
+                    bigBubble(m, color)
+                  else if (image != null && sticker == null && clip == null)
                     GestureDetector(
                       onTap: () => Navigator.push(
                         context,
@@ -3288,6 +3740,16 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
                 },
               ),
             ),
+            if (uploading != null)
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 16),
+                child: Column(
+                  children: [
+                    Text(uploading == 0 ? 'بجهّز... 🎬' : 'برفع ${(uploading! * 100).round()}%'),
+                    LinearProgressIndicator(value: uploading == 0 ? null : uploading),
+                  ],
+                ),
+              ),
             if (reply != null)
               Container(
                 color: surface,
