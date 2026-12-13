@@ -1431,6 +1431,38 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
       {'laugh': 'ضحكة', 'kiss': 'بوسة', 'heart': 'دقات قلب'}[clip] ??
       Media.title(clip);
 
+  Widget clipIcon(String clip, double size) {
+    final name = Media.names[clip];
+    for (final picture in Media.inside('clips', Media.pictures)) {
+      if (name != null && Media.names[picture] == name) {
+        return ClipRRect(
+          borderRadius: BorderRadius.circular(size / 4),
+          child: Image.asset(picture, width: size, height: size, fit: BoxFit.cover),
+        );
+      }
+    }
+    return Text(face(clip), style: TextStyle(fontSize: size * 0.75));
+  }
+
+  Future<void> playClip(String id, String clip) async {
+    if (!clip.startsWith('clips/')) return Sfx.play(clip);
+    try {
+      await player.stop();
+      if (playing == id) {
+        setState(() => playing = null);
+        return;
+      }
+      final data = await rootBundle.load(clip);
+      final dir = await getTemporaryDirectory();
+      final file = File('${dir.path}/play_$id${clip.substring(clip.lastIndexOf('.'))}');
+      await file.writeAsBytes(data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes));
+      await player.play(DeviceFileSource(file.path));
+      if (mounted) setState(() => playing = id);
+    } catch (e) {
+      show('ما اشتغل الصوت: $e');
+    }
+  }
+
   Future<void> sendPhoto(ImageSource source) async {
     try {
       final picked = await ImagePicker()
@@ -1545,14 +1577,13 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
                 children: [
                   for (final clip in all)
                     ListTile(
-                      leading: Text(face(clip), style: const TextStyle(fontSize: 30)),
+                      leading: clipIcon(clip, 44),
                       title: Text(clipName(clip)),
                       trailing: IconButton(
                           onPressed: () => Sfx.play(clip),
                           icon: const Icon(Icons.play_arrow, color: blue)),
                       onTap: () {
                         Navigator.pop(sheet);
-                        Sfx.play(clip);
                         deliver('🗣️ 😜', {'text': '', 'clip': clip});
                       },
                     ),
@@ -1849,11 +1880,14 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
                     stickerFace(sticker)
                   else if (clip != null)
                     InkWell(
-                      onTap: () => Sfx.play(clip),
+                      onTap: () => playClip(id, clip),
                       child: Row(
                         mainAxisSize: MainAxisSize.min,
                         children: [
-                          Text(face(clip), style: const TextStyle(fontSize: 34)),
+                          Icon(playing == id ? Icons.stop_circle : Icons.play_circle_fill,
+                              size: 36, color: color),
+                          const SizedBox(width: 8),
+                          clipIcon(clip, 44),
                           const SizedBox(width: 8),
                           Flexible(
                               child: Text(clipName(clip),
