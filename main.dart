@@ -7,7 +7,7 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:firebase_messaging/firebase_messaging.dart';
-import 'package:audioplayers/audioplayers.dart';
+import 'package:audioplayers/audioplayers.dart' hide Source;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
@@ -753,6 +753,7 @@ class HomePage extends StatefulWidget {
 class _HomePageState extends State<HomePage> {
   int index = 0;
   final seen = <String, int>{};
+  final photos = <String, StreamSubscription<DocumentSnapshot<Map<String, dynamic>>>>{};
   bool first = true;
   late final StreamSubscription<QuerySnapshot<Map<String, dynamic>>> alerts;
 
@@ -763,6 +764,13 @@ class _HomePageState extends State<HomePage> {
     alerts = db.collection('users').doc(me).collection('friends').snapshots().listen((snap) {
       for (final d in snap.docs) {
         final data = d.data();
+        photos.putIfAbsent(
+            d.id,
+            () => db
+                .collection('users')
+                .doc(d.id)
+                .snapshots()
+                .listen(savePhoto, onError: (_) {}));
         final count = data['status'] == 'incoming'
             ? 1
             : (data['unread'] as num?)?.toInt() ?? 0;
@@ -784,8 +792,18 @@ class _HomePageState extends State<HomePage> {
     }, onError: (_) {});
   }
 
+  Future<void> savePhoto(DocumentSnapshot<Map<String, dynamic>> user) async {
+    final photo = user.data()?['photo'] as Blob?;
+    if (photo == null) return;
+    final dir = await getApplicationSupportDirectory();
+    await File('${dir.path}/avatar_${user.id}').writeAsBytes(photo.bytes);
+  }
+
   @override
   void dispose() {
+    for (final photo in photos.values) {
+      photo.cancel();
+    }
     alerts.cancel();
     super.dispose();
   }
