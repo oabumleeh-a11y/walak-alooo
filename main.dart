@@ -34,7 +34,7 @@ Future<void> main() async {
   runApp(const WalakApp());
 }
 
-const bg = Color(0xFFF7F9FC);
+const bg = Color(0xFFF2F6FC);
 const surface = Colors.white;
 const blue = Color(0xFF2196F3);
 const navy = Color(0xFF17324D);
@@ -724,18 +724,50 @@ class Header extends StatelessWidget {
     return AnnotatedRegion<SystemUiOverlayStyle>(
       value: SystemUiOverlayStyle.dark,
       child: Container(
-        decoration: const BoxDecoration(
-          color: Colors.white,
-          border: Border(bottom: BorderSide(color: Color(0xFFE8EEF5))),
+        decoration: BoxDecoration(
+          gradient: const LinearGradient(
+            colors: [
+              Color(0xFFEAF4FF),
+              Color(0xFFF7FAFF),
+              Color(0xFFFFF7ED),
+            ],
+            begin: Alignment.centerRight,
+            end: Alignment.bottomLeft,
+          ),
+          border: const Border(bottom: BorderSide(color: Color(0xFFE2EAF3))),
+          borderRadius: const BorderRadius.vertical(bottom: Radius.circular(18)),
+          boxShadow: const [
+            BoxShadow(
+              color: Color(0x0C25496B),
+              blurRadius: 12,
+              offset: Offset(0, 3),
+            ),
+          ],
         ),
-        padding: EdgeInsets.fromLTRB(16, MediaQuery.of(context).padding.top + 8, 12, 8),
+        padding: EdgeInsets.fromLTRB(16, MediaQuery.of(context).padding.top + 8, 12, 10),
         child: Row(
           children: [
-            ClipRRect(
-              borderRadius: BorderRadius.circular(12),
-              child: Image.asset('icon.png', width: 42, height: 42),
+            Container(
+              width: 48,
+              height: 48,
+              padding: const EdgeInsets.all(3),
+              decoration: BoxDecoration(
+                gradient: const LinearGradient(
+                  colors: [Color(0xFF2589E8), Color(0xFF7CC4FF), Color(0xFFFFC46B)],
+                  begin: Alignment.topRight,
+                  end: Alignment.bottomLeft,
+                ),
+                borderRadius: BorderRadius.circular(15),
+                boxShadow: const [
+                  BoxShadow(color: Color(0x202589E8), blurRadius: 8, offset: Offset(0, 2)),
+                ],
+              ),
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(12),
+                child: Image.asset('icon.png', fit: BoxFit.cover),
+              ),
             ),
-            const SizedBox(width: 10),
+            const SizedBox(width: 11),
             Expanded(
               child: Text(
                 title,
@@ -743,7 +775,8 @@ class Header extends StatelessWidget {
                 overflow: TextOverflow.ellipsis,
                 style: const TextStyle(
                   fontSize: 21,
-                  fontWeight: FontWeight.w700,
+                  fontWeight: FontWeight.w800,
+                  letterSpacing: -0.2,
                   color: navy,
                 ),
               ),
@@ -1658,11 +1691,24 @@ class RingPainter extends CustomPainter {
 
   @override
   void paint(Canvas canvas, Size size) {
+    final box = (Offset.zero & size).deflate(1.5);
     final pen = Paint()
       ..style = PaintingStyle.stroke
-      ..strokeWidth = 3
-      ..color = count == 0 ? surface : orange;
-    final box = (Offset.zero & size).deflate(1.5);
+      ..strokeWidth = 3.5
+      ..strokeCap = StrokeCap.round;
+    if (count == 0) {
+      pen.color = const Color(0xFFE3EAF2);
+    } else {
+      pen.shader = const SweepGradient(
+        colors: [
+          Color(0xFFFFB547),
+          Color(0xFFEF668B),
+          Color(0xFF8467E8),
+          Color(0xFF2196F3),
+          Color(0xFFFFB547),
+        ],
+      ).createShader(box);
+    }
     if (count <= 1) {
       canvas.drawOval(box, pen);
       return;
@@ -2678,6 +2724,25 @@ class ChatsPage extends StatefulWidget {
 class _ChatsPageState extends State<ChatsPage> {
   final me = FirebaseAuth.instance.currentUser!.uid;
   late final friends = db.collection('users').doc(me).collection('friends').snapshots();
+  final Map<String, Stream<QuerySnapshot<Map<String, dynamic>>>> _statusFeeds = {};
+
+  Stream<QuerySnapshot<Map<String, dynamic>>> statusFeed(String uid) =>
+      _statusFeeds.putIfAbsent(
+        uid,
+        () => db
+            .collection('users')
+            .doc(uid)
+            .collection('status')
+            .where('at', isGreaterThan: dayAgo())
+            .limit(12)
+            .snapshots(),
+      );
+
+  @override
+  void dispose() {
+    _statusFeeds.clear();
+    super.dispose();
+  }
 
   void show(String text) {
     if (!mounted) return;
@@ -2767,12 +2832,24 @@ class _ChatsPageState extends State<ChatsPage> {
             borderRadius: BorderRadius.circular(30),
             child: Container(
               padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 11),
-              decoration: BoxDecoration(color: surface, borderRadius: BorderRadius.circular(30)),
+              decoration: BoxDecoration(
+                gradient: const LinearGradient(
+                  colors: [Colors.white, Color(0xFFEFF6FF)],
+                  begin: Alignment.centerRight,
+                  end: Alignment.centerLeft,
+                ),
+                borderRadius: BorderRadius.circular(18),
+                border: Border.all(color: const Color(0xFFDDEAF7)),
+                boxShadow: const [
+                  BoxShadow(color: Color(0x0A24496B), blurRadius: 8, offset: Offset(0, 2)),
+                ],
+              ),
               child: const Row(
                 children: [
-                  Icon(Icons.search, color: grey),
+                  Icon(Icons.search_rounded, color: blue),
                   SizedBox(width: 10),
-                  Text('بحث', style: TextStyle(color: grey, fontSize: 16)),
+                  Text('ابحث عن أصدقاء ومحادثات',
+                      style: TextStyle(color: grey, fontSize: 14, fontWeight: FontWeight.w500)),
                 ],
               ),
             ),
@@ -2813,11 +2890,22 @@ class _ChatsPageState extends State<ChatsPage> {
   }
 
   Widget person(String uid, Map<String, dynamic> data) {
-    const palette = [Color(0xFF26A69A), Color(0xFFEC407A), Color(0xFF42A5F5), Color(0xFFFFA726)];
+    const palette = [
+      Color(0xFF26A69A),
+      Color(0xFFEC407A),
+      Color(0xFF42A5F5),
+      Color(0xFFFFA726),
+    ];
     final name = '${data['name']}';
-    final c = Contact(name.isEmpty ? '؟' : name, '', '', 0,
-        palette[uid.codeUnitAt(0) % palette.length], false,
-        uid: uid);
+    final c = Contact(
+      name.isEmpty ? '؟' : name,
+      '',
+      '',
+      0,
+      palette[uid.codeUnitAt(0) % palette.length],
+      false,
+      uid: uid,
+    );
     final status = data['status'];
     final unread = (data['unread'] as num?)?.toInt() ?? 0;
 
@@ -2832,13 +2920,15 @@ class _ChatsPageState extends State<ChatsPage> {
         mainAxisSize: MainAxisSize.min,
         children: [
           IconButton(
-              tooltip: 'قبول الطلب',
-              onPressed: () => answer(uid, true),
-              icon: const Icon(Icons.check_circle_outline, color: Color(0xFF2EAD69))),
+            tooltip: 'قبول الطلب',
+            onPressed: () => answer(uid, true),
+            icon: const Icon(Icons.check_circle_outline, color: Color(0xFF2EAD69)),
+          ),
           IconButton(
-              tooltip: 'رفض الطلب',
-              onPressed: () => answer(uid, false),
-              icon: const Icon(Icons.cancel_outlined, color: Color(0xFFD9534F))),
+            tooltip: 'رفض الطلب',
+            onPressed: () => answer(uid, false),
+            icon: const Icon(Icons.cancel_outlined, color: Color(0xFFD9534F)),
+          ),
         ],
       );
     } else if (status == 'friend') {
@@ -2857,8 +2947,10 @@ class _ChatsPageState extends State<ChatsPage> {
                 child: CircleAvatar(
                   radius: 11,
                   backgroundColor: blue,
-                  child: Text('$unread',
-                      style: const TextStyle(fontSize: 11, color: Colors.white)),
+                  child: Text(
+                    '$unread',
+                    style: const TextStyle(fontSize: 11, color: Colors.white),
+                  ),
                 ),
               ),
           ],
@@ -2866,42 +2958,124 @@ class _ChatsPageState extends State<ChatsPage> {
       }
     }
 
-    return ListTile(
-        contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 4),
-        leading: status == 'friend'
-            ? Active(uid,
-                builder: (context, online, _) => dotted(Avatar(c, radius: 28), online))
-            : Avatar(c, radius: 28),
-        title: Text(c.name,
-            style: TextStyle(
-                fontSize: 17, fontWeight: unread > 0 ? FontWeight.w900 : FontWeight.w500)),
-        subtitle: Text(
-          subtitle,
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-          style: TextStyle(
-            fontWeight: unread > 0 ? FontWeight.w900 : FontWeight.normal,
-            color: unread > 0 ? ink : grey,
+    return StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
+      stream: status == 'friend' ? statusFeed(uid) : null,
+      builder: (context, statusSnapshot) {
+        final cutoff = DateTime.now().subtract(const Duration(hours: 24));
+        final recentStatuses = (statusSnapshot.data?.docs ?? []).where((doc) {
+          final at = doc.data()['at'] as Timestamp?;
+          return at != null && at.toDate().isAfter(cutoff);
+        }).length;
+        final hasStatus = status == 'friend' && recentStatuses > 0;
+
+        return Container(
+          margin: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+          decoration: BoxDecoration(
+            color: unread > 0 ? const Color(0xFFFAFCFF) : Colors.white,
+            borderRadius: BorderRadius.circular(18),
+            border: Border.all(
+              color: unread > 0 ? const Color(0xFFD7E9FB) : const Color(0xFFE5EDF5),
+            ),
+            boxShadow: const [
+              BoxShadow(
+                color: Color(0x0A20384D),
+                blurRadius: 10,
+                offset: Offset(0, 3),
+              ),
+            ],
           ),
-        ),
-        trailing: trailing,
-        onLongPress: status == 'friend' ? () => deleteChat(uid, c.name) : null,
-        onTap: status == 'friend'
-            ? () => Navigator.push(
-                  context,
-                  MaterialPageRoute(
-                    builder: (_) => ChatRoom(
-                      contact: c,
-                      uid: uid,
-                      cleared: data.containsKey('cleared')
-                          ? (data['cleared'] as Timestamp?) ?? Timestamp.now()
-                          : null,
+          child: ListTile(
+            contentPadding: const EdgeInsets.symmetric(horizontal: 13, vertical: 6),
+            minVerticalPadding: 9,
+            leading: status == 'friend'
+                ? Active(
+                    uid,
+                    builder: (context, online, _) {
+                      final picture = dotted(Avatar(c, radius: 25), online);
+                      return hasStatus
+                          ? CustomPaint(
+                              painter: RingPainter(recentStatuses),
+                              child: Padding(
+                                padding: const EdgeInsets.all(4),
+                                child: picture,
+                              ),
+                            )
+                          : picture;
+                    },
+                  )
+                : Avatar(c, radius: 27),
+            title: Text(
+              c.name,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontSize: 16,
+                fontWeight: unread > 0 ? FontWeight.w800 : FontWeight.w600,
+                color: navy,
+              ),
+            ),
+            subtitle: Padding(
+              padding: const EdgeInsets.only(top: 3),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    subtitle,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: unread > 0 ? FontWeight.w700 : FontWeight.normal,
+                      color: unread > 0 ? ink : grey,
                     ),
                   ),
-                )
-            : status == 'blocked'
-                ? () => unblock(uid, c.name)
-                : null,
+                  if (hasStatus)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 4),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          const Icon(Icons.circle, size: 7, color: Color(0xFFDA5794)),
+                          const SizedBox(width: 5),
+                          Text(
+                            recentStatuses > 1
+                                ? 'حالة جديدة · $recentStatuses'
+                                : 'حالة جديدة',
+                            style: const TextStyle(
+                              fontSize: 11,
+                              height: 1.1,
+                              color: Color(0xFFB34B83),
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                ],
+              ),
+            ),
+            trailing: trailing,
+            onLongPress: status == 'friend' ? () => deleteChat(uid, c.name) : null,
+            onTap: status == 'friend'
+                ? () => Navigator.push(
+                      context,
+                      MaterialPageRoute(
+                        builder: (_) => ChatRoom(
+                          contact: c,
+                          uid: uid,
+                          cleared: data.containsKey('cleared')
+                              ? (data['cleared'] as Timestamp?) ?? Timestamp.now()
+                              : null,
+                        ),
+                      ),
+                    )
+                : status == 'blocked'
+                    ? () => unblock(uid, c.name)
+                    : null,
+          ),
+        );
+      },
     );
   }
 
