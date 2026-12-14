@@ -1584,6 +1584,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   final seen = <String, int>{};
   final photos = <String, StreamSubscription<DocumentSnapshot<Map<String, dynamic>>>>{};
   final delivering = <String>{};
+  final again = <String>{};
   bool first = true;
   late final StreamSubscription<QuerySnapshot<Map<String, dynamic>>> alerts;
 
@@ -1642,30 +1643,33 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   }
 
   Future<void> markDelivered(String me, String other) async {
-    if (!delivering.add(other)) return;
+    // A message that lands while we are busy gets another round, not skipped.
+    if (!delivering.add(other)) {
+      again.add(other);
+      return;
+    }
     try {
       final ids = [me, other]..sort();
+      // Only what is still undelivered, not the last 30 with their photos and audio.
       final snap = await db
           .collection('chats')
           .doc(ids.join('_'))
           .collection('messages')
-          .orderBy('at', descending: true)
-          .limit(30)
+          .where('from', isEqualTo: other)
+          .where('got', isEqualTo: false)
+          .limit(100)
           .get();
       final batch = db.batch();
-      var changed = false;
       for (final m in snap.docs) {
-        if (m.data()['from'] == other && m.data()['got'] != true && m.data()['deleted'] != true) {
-          batch.update(m.reference, {'got': true});
-          changed = true;
-        }
+        if (m.data()['deleted'] != true) batch.update(m.reference, {'got': true});
       }
-      if (changed) await batch.commit();
+      await batch.commit();
     } catch (error) {
       debugPrint('Could not batch delivered receipts: $error');
     } finally {
       delivering.remove(other);
     }
+    if (again.remove(other)) unawaited(markDelivered(me, other));
   }
 
   Future<void> savePhoto(DocumentSnapshot<Map<String, dynamic>> user) async {
@@ -3095,7 +3099,7 @@ Future<void> sendTo(String other, String summary, Map<String, dynamic> content) 
     'lastAt': now,
   };
   final batch = db.batch();
-  batch.set(messageRef, {...content, 'from': me, 'at': now});
+  batch.set(messageRef, {...content, 'from': me, 'at': now, 'got': false});
   batch.update(friendDoc(me, other), last);
   batch.update(friendDoc(other, me), {...last, 'unread': FieldValue.increment(1)});
   await batch.commit();
@@ -4544,6 +4548,12 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
           d.id: (d.data()['reactions'] as Map?)?[widget.uid] as String?
       };
       latestDocs = snap.docs;
+      // A removed voice note stops talking.
+      if (activePlaybackId != null &&
+          optimisticDeletedMessageIds.contains(activePlaybackId)) {
+        activePlaybackId = null;
+        unawaited(player.stop());
+      }
       if (deletionChanged && mounted) setState(() {});
       unawaited(markRead());
       final before = theirs;
@@ -4583,7 +4593,6 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
 
   List<QueryDocumentSnapshot<Map<String, dynamic>>> latestDocs = [];
   final marked = <String>{};
-  bool markingRead = false;
   final gifFiles = <String, Future<File>>{};
 
   Future<void> loadHiddenMessages(String chatId) async {
@@ -4672,11 +4681,7 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
   // they do not appear one-by-one when several messages arrive at once.
   Future<void> markRead() async {
     final state = WidgetsBinding.instance.lifecycleState;
-    if (!mounted ||
-        markingRead ||
-        (state != null && state != AppLifecycleState.resumed)) {
-      return;
-    }
+    if (!mounted || (state != null && state != AppLifecycleState.resumed)) return;
 
     final pending = latestDocs
         .where((d) =>
@@ -4686,34 +4691,21 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
             !marked.contains(d.id))
         .toList();
     if (pending.isEmpty) return;
+    marked.addAll(pending.map((d) => d.id));
 
-    markingRead = true;
-    final ids = pending.map((d) => d.id).toSet();
-    marked.addAll(ids);
-    var committed = false;
-    try {
-      final batch = db.batch();
-      for (final d in pending) {
-        batch.update(d.reference, {'read': true, 'got': true});
-      }
-      await batch.commit();
-      committed = true;
-    } catch (error) {
-      marked.removeAll(ids);
-      debugPrint('Could not batch read receipts: $error');
-    } finally {
-      markingRead = false;
+    final batch = db.batch();
+    for (final d in pending) {
+      batch.update(d.reference, {'read': true, 'got': true});
     }
-
-    // A newer message may have arrived while the previous batch was committing.
-    if (committed &&
-        mounted &&
-        latestDocs.any((d) =>
-            d.data()['from'] == widget.uid &&
-            d.data()['read'] != true &&
-            d.data()['deleted'] != true &&
-            !marked.contains(d.id))) {
-      unawaited(markRead());
+    try {
+      await batch.commit();
+    } catch (_) {
+      // One message removed meanwhile must not lose the marks of the others.
+      for (final d in pending) {
+        unawaited(d.reference.update({'read': true, 'got': true}).catchError((Object _) {
+          marked.remove(d.id);
+        }));
+      }
     }
   }
 
@@ -5917,6 +5909,7 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
       ...content,
       'from': me,
       'at': now,
+      'got': false,
       if (reply != null) 'reply': preview(reply),
       if (reply != null) 'replyFrom': reply['from'],
     });
@@ -6127,7 +6120,8 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
         // whole deletion transaction on an update the rules reject.
         final canDecrementUnread = deletedPreviewIsLatest ||
             recipientData?['lastFrom'] == me;
-        if (!wasRead && canDecrementUnread) {
+        final waiting = (recipientData?['unread'] as num?) ?? 0;
+        if (!wasRead && canDecrementUnread && waiting > 0) {
           recipientUpdate['unread'] = FieldValue.increment(-1);
         }
         if (recipientUpdate.isNotEmpty) {
@@ -6239,6 +6233,23 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
     );
   }
 
+  // A removed message can still be cleared from this phone.
+  void removedOptions(String id) {
+    showModalBottomSheet<void>(
+      context: context,
+      builder: (sheet) => SafeArea(
+        child: ListTile(
+          leading: const Icon(Icons.delete_outline, color: grey),
+          title: const Text('حذف لدي'),
+          onTap: () {
+            Navigator.pop(sheet);
+            deleteForMe(id);
+          },
+        ),
+      ),
+    );
+  }
+
   Widget ticks(Map<String, dynamic> m, bool pending) {
     final read = m['read'] == true;
     final got = read || m['got'] == true;
@@ -6266,18 +6277,21 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
     final reactions =
         counts.entries.map((e) => e.value > 1 ? '${e.key} ${e.value}' : e.key).join('  ');
     final secs = (m['secs'] as num?)?.toInt() ?? 0;
+    // Only a message that has just arrived pops in.
+    final at = (m['at'] as Timestamp?)?.toDate();
+    final fresh = at == null || DateTime.now().difference(at).inSeconds < 5;
     return TweenAnimationBuilder<double>(
-      key: ValueKey(id),
-      tween: Tween(begin: 0.6, end: 1),
-      duration: const Duration(milliseconds: 350),
-      curve: Curves.easeOutBack,
+      key: ValueKey<String>(id),
+      tween: Tween(begin: fresh ? 0.85 : 1.0, end: 1.0),
+      duration: const Duration(milliseconds: 180),
+      curve: Curves.easeOut,
       builder: (_, scale, child) => Transform.scale(scale: scale, child: child),
       child: Align(
       alignment: mine ? Alignment.centerLeft : Alignment.centerRight,
       child: GestureDetector(
         onLongPress: () {
-          if (removed) return;
           HapticFeedback.mediumImpact();
+          if (removed) return removedOptions(id);
           options(id, m);
         },
         child: Column(
@@ -6285,7 +6299,7 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
           children: [
             Container(
               constraints: const BoxConstraints(maxWidth: 280),
-              margin: EdgeInsets.only(bottom: reactions.isEmpty && !mine ? 8 : 2),
+              margin: EdgeInsets.only(bottom: removed || (reactions.isEmpty && !mine) ? 8 : 2),
               padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 11),
               decoration: BoxDecoration(
                 color: removed
@@ -6303,9 +6317,9 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
                       children: [
                         const Icon(Icons.block_rounded, size: 16, color: grey),
                         const SizedBox(width: 6),
-                        const Text(
-                          'تمت إزالة هذه الرسالة',
-                          style: TextStyle(color: grey, fontSize: 13, fontStyle: FontStyle.italic),
+                        Text(
+                          mine ? 'حذفت هذه الرسالة' : 'تم حذف هذه الرسالة',
+                          style: const TextStyle(color: grey, fontSize: 13, fontStyle: FontStyle.italic),
                         ),
                       ],
                     )
@@ -6696,10 +6710,12 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
                             textAlign: TextAlign.center,
                             style: TextStyle(fontSize: 18, color: grey)));
                   }
+                  final places = {for (var i = 0; i < docs.length; i++) docs[i].id: i};
                   return ListView.builder(
                     reverse: true,
                     padding: const EdgeInsets.all(14),
                     itemCount: docs.length,
+                    findChildIndexCallback: (key) => places[(key as ValueKey<String>).value],
                     itemBuilder: (context, index) {
                       final d = docs[index];
                       return bubble(
