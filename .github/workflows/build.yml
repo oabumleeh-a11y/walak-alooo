@@ -109,6 +109,19 @@ jobs:
                                   "save" -> result.success(save(
                                       call.argument<String>("path")!!, call.argument<String>("name")!!,
                                       call.argument<Boolean>("open") == true))
+                                  "getDeletedMessageIds" -> {
+                                      val sender = call.argument<String>("sender") ?: ""
+                                      if (!sender.matches(Regex("[A-Za-z0-9]+"))) {
+                                          result.success(emptyList<String>())
+                                      } else {
+                                          val prefix = "deleted_message_${sender}_"
+                                          val prefs = getSharedPreferences("walak_notifications", MODE_PRIVATE)
+                                          val ids = prefs.all.keys
+                                              .filter { it.startsWith(prefix) }
+                                              .map { it.removePrefix(prefix) }
+                                          result.success(ids)
+                                      }
+                                  }
                                   else -> result.notImplemented()
                               }
                           } catch (e: Exception) {
@@ -264,6 +277,7 @@ jobs:
                       val now = System.currentTimeMillis()
                       val editor = notificationPrefs.edit()
                           .putLong("cancelled_at_$messageIdToCancel", now)
+                          .putLong("deleted_message_${senderToCancel}_$messageIdToCancel", now)
 
                       // Do not cancel a newer notification from the same person.
                       if (notificationPrefs.getString("message_$senderToCancel", null) ==
@@ -275,7 +289,8 @@ jobs:
 
                       // Bound the local cancellation history to the last seven days.
                       for ((key, value) in notificationPrefs.all) {
-                          if (key.startsWith("cancelled_at_") &&
+                          if ((key.startsWith("cancelled_at_") ||
+                                  key.startsWith("deleted_message_")) &&
                               value is Long && now - value > 30L * 24 * 60 * 60 * 1000) {
                               editor.remove(key)
                           }

@@ -3077,14 +3077,20 @@ Future<void> sendTo(String other, String summary, Map<String, dynamic> content) 
   final me = FirebaseAuth.instance.currentUser!.uid;
   final ids = [me, other]..sort();
   final now = FieldValue.serverTimestamp();
-  final last = {'last': summary, 'lastFrom': me, 'lastAt': now};
+  final messageRef =
+      db.collection('chats').doc(ids.join('_')).collection('messages').doc();
+  final last = {
+    'last': summary,
+    'lastFrom': me,
+    'lastAt': now,
+    'lastMessageId': messageRef.id,
+  };
   final batch = db.batch();
-  batch.set(db.collection('chats').doc(ids.join('_')).collection('messages').doc(),
-      {...content, 'from': me, 'at': now});
+  batch.set(messageRef, {...content, 'from': me, 'at': now});
   batch.update(friendDoc(me, other), last);
   batch.update(friendDoc(other, me), {...last, 'unread': FieldValue.increment(1)});
   await batch.commit();
-  unawaited(server('notify', {'to': other}));
+  unawaited(server('notify', {'to': other, 'messageId': messageRef.id}));
 }
 
 class StatusPage extends StatefulWidget {
@@ -3368,6 +3374,7 @@ class _ChatsPageState extends State<ChatsPage> {
       final previewUpdate = {
         'last': 'تم حذف رسالة',
         'lastFrom': FieldValue.delete(),
+        'lastMessageId': FieldValue.delete(),
       };
       await ownRef.update(previewUpdate);
       await friendDoc(uid, me).update(previewUpdate);
@@ -3408,6 +3415,7 @@ class _ChatsPageState extends State<ChatsPage> {
         'last': FieldValue.delete(),
         'lastFrom': FieldValue.delete(),
         'lastAt': FieldValue.delete(),
+        'lastMessageId': FieldValue.delete(),
         'unread': 0,
       });
     } on FirebaseException catch (e) {
@@ -3531,6 +3539,7 @@ class _ChatsPageState extends State<ChatsPage> {
     final expectedLastAt =
         (data['lastAt'] as Timestamp?)?.millisecondsSinceEpoch ?? 0;
     if (statusForRepair == 'friend' &&
+        data['lastMessageId'] == null &&
         expectedLast != null &&
         (expectedLast != 'تم حذف رسالة' || expectedSender != null)) {
       final repairKey =
@@ -4669,6 +4678,18 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
           }
         }
       }
+      try {
+        final nativeDeleted = await native.invokeListMethod<String>(
+          'getDeletedMessageIds',
+          {'sender': widget.uid},
+        );
+        if (nativeDeleted != null) {
+          locallyDeletedMessageIds.addAll(nativeDeleted);
+          optimisticDeletedMessageIds.addAll(nativeDeleted);
+        }
+      } catch (error) {
+        debugPrint('Could not load native deleted-message journal: $error');
+      }
     } catch (error) {
       debugPrint('Could not load locally hidden messages: $error');
     } finally {
@@ -4702,7 +4723,11 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
     }
     if (wasLatest) {
       try {
-        await friendDoc(me, widget.uid).update({'last': '🚫 حذفت رسالة'});
+        await friendDoc(me, widget.uid).update({
+          'last': '🚫 حذفت رسالة',
+          'lastFrom': FieldValue.delete(),
+          'lastMessageId': FieldValue.delete(),
+        });
       } catch (_) {}
     }
   }
@@ -4780,6 +4805,7 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
         'last': FieldValue.delete(),
         'lastFrom': FieldValue.delete(),
         'lastAt': FieldValue.delete(),
+        'lastMessageId': FieldValue.delete(),
         'unread': 0,
       });
       if (mounted) setState(() => since = Timestamp.now());
@@ -5907,9 +5933,14 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
     if (mounted) setState(() => replying = null);
     Sfx.play('send');
     final now = FieldValue.serverTimestamp();
-    final last = {'last': summary, 'lastFrom': me, 'lastAt': now};
     final batch = db.batch();
     final messageRef = messages.doc();
+    final last = {
+      'last': summary,
+      'lastFrom': me,
+      'lastAt': now,
+      'lastMessageId': messageRef.id,
+    };
     batch.set(messageRef, {
       ...content,
       'from': me,
@@ -6077,39 +6108,52 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
       'messageId': id,
     }));
 
-    // Use the live message snapshot to determine whether this is the previewed message.
-    // Comparing timestamps also covers a just-sent message whose newest snapshot is still arriving.
-    var deletedMessageIsLatest =
-        latestDocs.isNotEmpty && latestDocs.first.id == id;
-    final deletedAt = message['at'] as Timestamp?;
-    final latestAt = latestDocs.isNotEmpty
-        ? latestDocs.first.data()['at'] as Timestamp?
-        : null;
-    if (!deletedMessageIsLatest && deletedAt != null && latestAt != null) {
-      deletedMessageIsLatest = !deletedAt.toDate().isBefore(latestAt.toDate());
-    }
+    // Compare against the authoritative preview IDs in a transaction. This prevents
+    // a delayed local message snapshot from making an older deletion overwrite a newer message.
+    final ownPreviewRef = friendDoc(me, widget.uid);
+    final recipientPreviewRef = friendDoc(widget.uid, me);
+    try {
+      await db.runTransaction((transaction) async {
+        final ownSnapshot = await transaction.get(ownPreviewRef);
+        final recipientSnapshot = await transaction.get(recipientPreviewRef);
 
-    final recipient = friendDoc(widget.uid, me);
-    if (deletedMessageIsLatest) {
-      final previewUpdate = {
-        'last': 'تم حذف رسالة',
-        'lastFrom': FieldValue.delete(),
-      };
-      final previewBatch = db.batch();
-      previewBatch.update(friendDoc(me, widget.uid), previewUpdate);
-      previewBatch.update(recipient, {
-        ...previewUpdate,
-        if (!wasRead) 'unread': FieldValue.increment(-1),
+        bool pointsToDeletedMessage(Map<String, dynamic>? data) {
+          if (data == null) return false;
+          final latestId = data['lastMessageId'];
+          if (latestId is String && latestId.isNotEmpty) {
+            return latestId == id;
+          }
+          // Compatibility for previews created before lastMessageId was introduced.
+          final latestAt = data['lastAt'] as Timestamp?;
+          final deletedAt = message['at'] as Timestamp?;
+          return latestAt != null &&
+              deletedAt != null &&
+              latestAt.compareTo(deletedAt) == 0 &&
+              data['lastFrom'] == message['from'];
+        }
+
+        final previewUpdate = {
+          'last': 'تم حذف رسالة',
+          'lastFrom': FieldValue.delete(),
+          'lastMessageId': FieldValue.delete(),
+        };
+        if (pointsToDeletedMessage(ownSnapshot.data())) {
+          transaction.update(ownPreviewRef, previewUpdate);
+        }
+
+        final recipientUpdate = <String, dynamic>{};
+        if (pointsToDeletedMessage(recipientSnapshot.data())) {
+          recipientUpdate.addAll(previewUpdate);
+        }
+        if (!wasRead) {
+          recipientUpdate['unread'] = FieldValue.increment(-1);
+        }
+        if (recipientUpdate.isNotEmpty) {
+          transaction.update(recipientPreviewRef, recipientUpdate);
+        }
       });
-      try {
-        await previewBatch.commit();
-      } catch (error) {
-        debugPrint('Could not immediately refresh deleted-message preview: $error');
-      }
-    } else if (!wasRead) {
-      recipient.update({'unread': FieldValue.increment(-1)}).catchError((error) {
-        debugPrint('Could not decrement unread count after deletion: $error');
-      });
+    } catch (error) {
+      debugPrint('Could not safely refresh deleted-message preview: $error');
     }
 
     // File-part cleanup is secondary; never delay the visible deletion for it.
