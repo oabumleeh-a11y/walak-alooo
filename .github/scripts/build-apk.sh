@@ -76,6 +76,14 @@ class MainActivity : FlutterActivity() {
                         "save" -> result.success(save(
                             call.argument<String>("path")!!, call.argument<String>("name")!!,
                             call.argument<Boolean>("open") == true))
+                        "clearNotification" -> {
+                            val sender = call.argument<String>("sender") ?: ""
+                            getSystemService(android.app.NotificationManager::class.java)
+                                .cancel(sender.hashCode())
+                            getSharedPreferences("walak_notifications", MODE_PRIVATE)
+                                .edit().remove("pending_$sender").apply()
+                            result.success(null)
+                        }
                         "getDeletedMessageIds" -> {
                             val sender = call.argument<String>("sender") ?: ""
                             if (!sender.matches(Regex("[A-Za-z0-9]+"))) {
