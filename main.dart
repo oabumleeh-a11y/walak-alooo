@@ -1655,7 +1655,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       final batch = db.batch();
       var changed = false;
       for (final m in snap.docs) {
-        if (m.data()['from'] == other && m.data()['got'] != true) {
+        if (m.data()['from'] == other && m.data()['got'] != true && m.data()['deleted'] != true) {
           batch.update(m.reference, {'got': true});
           changed = true;
         }
@@ -3323,7 +3323,6 @@ class _ChatsPageState extends State<ChatsPage> {
       .collection('friends')
       .snapshots(includeMetadataChanges: true);
   final Map<String, Stream<QuerySnapshot<Map<String, dynamic>>>> _statusFeeds = {};
-  final Set<String> _previewRepairChecked = {};
 
   Stream<QuerySnapshot<Map<String, dynamic>>> statusFeed(String uid) =>
       _statusFeeds.putIfAbsent(
@@ -3341,56 +3340,6 @@ class _ChatsPageState extends State<ChatsPage> {
   void dispose() {
     _statusFeeds.clear();
     super.dispose();
-  }
-
-  Future<void> repairDeletedPreview(
-    String uid, {
-    required String repairKey,
-    required Object? expectedLast,
-    required Object? expectedSender,
-    required int expectedLastAt,
-  }) async {
-    try {
-      final ownRef = friendDoc(me, uid);
-      final ownSnapshot = await ownRef.get(
-        const GetOptions(source: Source.server),
-      );
-      final current = ownSnapshot.data();
-      if (current == null) return;
-      final currentAt =
-          (current['lastAt'] as Timestamp?)?.millisecondsSinceEpoch ?? 0;
-
-      // Do not overwrite a newer message that arrived while this check was running.
-      if (current['last'] != expectedLast ||
-          current['lastFrom'] != expectedSender ||
-          currentAt != expectedLastAt) {
-        return;
-      }
-
-      final ids = [me, uid]..sort();
-      final latest = await db
-          .collection('chats')
-          .doc(ids.join('_'))
-          .collection('messages')
-          .orderBy('at', descending: true)
-          .limit(1)
-          .get(const GetOptions(source: Source.server));
-
-      if (latest.docs.isEmpty || latest.docs.first.data()['deleted'] != true) {
-        return;
-      }
-
-      final previewUpdate = {
-        'last': 'تم حذف رسالة',
-        'lastFrom': FieldValue.delete(),
-      };
-      await ownRef.update(previewUpdate);
-      await friendDoc(uid, me).update(previewUpdate);
-    } catch (error) {
-      // Let the next rebuild retry if a temporary network error prevented repair.
-      _previewRepairChecked.remove(repairKey);
-      debugPrint('Could not repair deleted chat preview: $error');
-    }
   }
 
   void show(String text) {
@@ -3540,26 +3489,6 @@ class _ChatsPageState extends State<ChatsPage> {
   }
 
   Widget person(String uid, Map<String, dynamic> data) {
-    final statusForRepair = data['status'];
-    final expectedLast = data['last'];
-    final expectedSender = data['lastFrom'];
-    final expectedLastAt =
-        (data['lastAt'] as Timestamp?)?.millisecondsSinceEpoch ?? 0;
-    if (statusForRepair == 'friend' &&
-        expectedLast != null &&
-        (expectedLast != 'تم حذف رسالة' || expectedSender != null)) {
-      final repairKey =
-          '$uid|$expectedLastAt|$expectedLast|$expectedSender';
-      if (_previewRepairChecked.add(repairKey)) {
-        unawaited(repairDeletedPreview(
-          uid,
-          repairKey: repairKey,
-          expectedLast: expectedLast,
-          expectedSender: expectedSender,
-          expectedLastAt: expectedLastAt,
-        ));
-      }
-    }
     const palette = [
       Color(0xFF26A69A),
       Color(0xFFEC407A),
@@ -3580,7 +3509,8 @@ class _ChatsPageState extends State<ChatsPage> {
     final unread = (data['unread'] as num?)?.toInt() ?? 0;
 
     final lastText = data['last'];
-    final senderPrefix = data['lastFrom'] == null
+    final isDeletedPreview = lastText == 'تم حذف رسالة';
+    final senderPrefix = isDeletedPreview || data['lastFrom'] == null
         ? ''
         : (data['lastFrom'] == me ? 'أنت: ' : name + ': ');
     String subtitle = lastText == null || '$lastText'.isEmpty
@@ -4752,6 +4682,7 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
         .where((d) =>
             d.data()['from'] == widget.uid &&
             d.data()['read'] != true &&
+            d.data()['deleted'] != true &&
             !marked.contains(d.id))
         .toList();
     if (pending.isEmpty) return;
@@ -4780,6 +4711,7 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
         latestDocs.any((d) =>
             d.data()['from'] == widget.uid &&
             d.data()['read'] != true &&
+            d.data()['deleted'] != true &&
             !marked.contains(d.id))) {
       unawaited(markRead());
     }
@@ -6168,17 +6100,24 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
               data['lastFrom'] == message['from'];
         }
 
-        final previewUpdate = {
+        // The current user's own friend document may clear lastFrom.
+        // The other user's document must retain lastFrom == request.auth.uid
+        // to satisfy the existing Firestore friend-update rule.
+        final ownPreviewUpdate = {
           'last': 'تم حذف رسالة',
           'lastFrom': FieldValue.delete(),
         };
+        final recipientPreviewUpdate = {
+          'last': 'تم حذف رسالة',
+          'lastFrom': me,
+        };
         if (pointsToDeletedMessage(ownSnapshot.data())) {
-          transaction.update(ownPreviewRef, previewUpdate);
+          transaction.update(ownPreviewRef, ownPreviewUpdate);
         }
 
         final recipientUpdate = <String, dynamic>{};
         if (pointsToDeletedMessage(recipientSnapshot.data())) {
-          recipientUpdate.addAll(previewUpdate);
+          recipientUpdate.addAll(recipientPreviewUpdate);
         }
         if (!wasRead) {
           recipientUpdate['unread'] = FieldValue.increment(-1);
