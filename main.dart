@@ -1583,6 +1583,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   int index = 0;
   final seen = <String, int>{};
   final photos = <String, StreamSubscription<DocumentSnapshot<Map<String, dynamic>>>>{};
+  final delivering = <String>{};
   bool first = true;
   late final StreamSubscription<QuerySnapshot<Map<String, dynamic>>> alerts;
 
@@ -1641,6 +1642,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   }
 
   Future<void> markDelivered(String me, String other) async {
+    if (!delivering.add(other)) return;
     try {
       final ids = [me, other]..sort();
       final snap = await db
@@ -1650,12 +1652,20 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           .orderBy('at', descending: true)
           .limit(30)
           .get();
+      final batch = db.batch();
+      var changed = false;
       for (final m in snap.docs) {
         if (m.data()['from'] == other && m.data()['got'] != true) {
-          await m.reference.update({'got': true});
+          batch.update(m.reference, {'got': true});
+          changed = true;
         }
       }
-    } catch (_) {}
+      if (changed) await batch.commit();
+    } catch (error) {
+      debugPrint('Could not batch delivered receipts: $error');
+    } finally {
+      delivering.remove(other);
+    }
   }
 
   Future<void> savePhoto(DocumentSnapshot<Map<String, dynamic>> user) async {
@@ -4605,7 +4615,7 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
       };
       latestDocs = snap.docs;
       if (deletionChanged && mounted) setState(() {});
-      markRead();
+      unawaited(markRead());
       final before = theirs;
       theirs = now;
       if (before == null || !mounted) return;
@@ -4643,6 +4653,7 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
 
   List<QueryDocumentSnapshot<Map<String, dynamic>>> latestDocs = [];
   final marked = <String>{};
+  bool markingRead = false;
   final gifFiles = <String, Future<File>>{};
 
   Future<void> loadHiddenMessages(String chatId) async {
@@ -4727,21 +4738,57 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
     }
   }
 
-  // Only while the chat is really on screen.
-  void markRead() {
+  // Only while the chat is really on screen. Update receipts together so
+  // they do not appear one-by-one when several messages arrive at once.
+  Future<void> markRead() async {
     final state = WidgetsBinding.instance.lifecycleState;
-    if (!mounted || (state != null && state != AppLifecycleState.resumed)) return;
-    for (final d in latestDocs) {
-      if (d.data()['from'] == widget.uid && d.data()['read'] != true && marked.add(d.id)) {
-        d.reference.update({'read': true, 'got': true}).catchError((_) {
-          marked.remove(d.id);
-        });
+    if (!mounted ||
+        markingRead ||
+        (state != null && state != AppLifecycleState.resumed)) {
+      return;
+    }
+
+    final pending = latestDocs
+        .where((d) =>
+            d.data()['from'] == widget.uid &&
+            d.data()['read'] != true &&
+            !marked.contains(d.id))
+        .toList();
+    if (pending.isEmpty) return;
+
+    markingRead = true;
+    final ids = pending.map((d) => d.id).toSet();
+    marked.addAll(ids);
+    var committed = false;
+    try {
+      final batch = db.batch();
+      for (final d in pending) {
+        batch.update(d.reference, {'read': true, 'got': true});
       }
+      await batch.commit();
+      committed = true;
+    } catch (error) {
+      marked.removeAll(ids);
+      debugPrint('Could not batch read receipts: $error');
+    } finally {
+      markingRead = false;
+    }
+
+    // A newer message may have arrived while the previous batch was committing.
+    if (committed &&
+        mounted &&
+        latestDocs.any((d) =>
+            d.data()['from'] == widget.uid &&
+            d.data()['read'] != true &&
+            !marked.contains(d.id))) {
+      unawaited(markRead());
     }
   }
 
   @override
-  void didChangeAppLifecycleState(AppLifecycleState state) => markRead();
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) unawaited(markRead());
+  }
 
   @override
   void dispose() {
