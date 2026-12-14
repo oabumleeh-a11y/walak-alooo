@@ -442,7 +442,10 @@ class AudioWaveformProgress extends StatefulWidget {
     required this.timeColor,
     required this.onSeek,
     required this.playbackRate,
+    required this.showRate,
     required this.onRateTap,
+    this.label,
+    this.labelIcon,
   });
 
   final AudioWaveData? data;
@@ -455,7 +458,10 @@ class AudioWaveformProgress extends StatefulWidget {
   final Color timeColor;
   final ValueChanged<Duration> onSeek;
   final double playbackRate;
+  final bool showRate;
   final VoidCallback onRateTap;
+  final String? label;
+  final IconData? labelIcon;
 
   @override
   State<AudioWaveformProgress> createState() => _AudioWaveformProgressState();
@@ -503,6 +509,34 @@ class _AudioWaveformProgressState extends State<AudioWaveformProgress> {
             return Column(
               mainAxisSize: MainAxisSize.min,
               children: [
+                if (widget.label != null)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 3),
+                    child: Row(
+                      children: [
+                        if (widget.labelIcon != null) ...[
+                          Icon(
+                            widget.labelIcon,
+                            size: 12,
+                            color: widget.timeColor,
+                          ),
+                          const SizedBox(width: 4),
+                        ],
+                        Flexible(
+                          child: Text(
+                            widget.label!,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 10.5,
+                              fontWeight: FontWeight.w700,
+                              color: widget.timeColor,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
                 LayoutBuilder(
                   builder: (context, constraints) {
                     final width = constraints.maxWidth;
@@ -558,25 +592,26 @@ class _AudioWaveformProgressState extends State<AudioWaveformProgress> {
                         fontFeatures: const [ui.FontFeature.tabularFigures()],
                       ),
                     ),
-                    InkWell(
-                      onTap: widget.onRateTap,
-                      borderRadius: BorderRadius.circular(8),
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                        decoration: BoxDecoration(
-                          color: widget.playedColor.withAlpha(28),
-                          borderRadius: BorderRadius.circular(8),
-                        ),
-                        child: Text(
-                          '${widget.playbackRate == widget.playbackRate.roundToDouble() ? widget.playbackRate.toStringAsFixed(0) : widget.playbackRate.toString()}×',
-                          style: TextStyle(
-                            fontSize: 9.5,
-                            fontWeight: FontWeight.w800,
-                            color: widget.playedColor,
+                    if (widget.showRate)
+                      InkWell(
+                        onTap: widget.onRateTap,
+                        borderRadius: BorderRadius.circular(8),
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                          decoration: BoxDecoration(
+                            color: widget.playedColor.withAlpha(28),
+                            borderRadius: BorderRadius.circular(8),
+                          ),
+                          child: Text(
+                            '${widget.playbackRate == widget.playbackRate.roundToDouble() ? widget.playbackRate.toStringAsFixed(0) : widget.playbackRate.toString()}×',
+                            style: TextStyle(
+                              fontSize: 9.5,
+                              fontWeight: FontWeight.w800,
+                              color: widget.playedColor,
+                            ),
                           ),
                         ),
                       ),
-                    ),
                     Text(
                       formatTime(total),
                       style: TextStyle(
@@ -656,38 +691,38 @@ class _AudioWaveformPainter extends CustomPainter {
 class AudioCoverPulse extends StatelessWidget {
   const AudioCoverPulse({
     super.key,
-    required this.playing,
     required this.child,
-    required this.ringColor,
-    required this.glowColor,
   });
-  final bool playing;
+
   final Widget child;
-  final Color ringColor;
-  final Color glowColor;
 
   @override
   Widget build(BuildContext context) {
-    return AnimatedContainer(
-      duration: const Duration(milliseconds: 220),
-      curve: Curves.easeOut,
+    return Container(
       width: 52,
       height: 52,
-      padding: const EdgeInsets.all(2),
+      padding: const EdgeInsets.all(1.5),
       decoration: BoxDecoration(
         shape: BoxShape.circle,
         color: Colors.white,
-        border: Border.all(color: ringColor, width: 1.4),
-        boxShadow: [
+        border: Border.all(
+          color: const Color(0x66313D47),
+          width: 1,
+        ),
+        boxShadow: const [
           BoxShadow(
-            color: glowColor.withAlpha(playing ? 72 : 20),
-            blurRadius: playing ? 9 : 3,
-            spreadRadius: playing ? 0.7 : 0,
+            color: Color(0x12313D47),
+            blurRadius: 5,
+            offset: Offset(0, 1),
           ),
         ],
       ),
       child: ClipOval(
-        child: SizedBox(width: 46, height: 46, child: Center(child: child)),
+        child: SizedBox(
+          width: 47,
+          height: 47,
+          child: Center(child: child),
+        ),
       ),
     );
   }
@@ -2009,19 +2044,19 @@ class RingPainter extends CustomPainter {
 
   @override
   void paint(Canvas canvas, Size size) {
-    final radius = math.min(size.width, size.height) / 2 - 1.5;
+    final radius = math.min(size.width, size.height) / 2 - 1.2;
     final box = Rect.fromCircle(center: size.center(Offset.zero), radius: radius);
     final pen = Paint()
       ..style = PaintingStyle.stroke
-      ..strokeWidth = 3.5
+      ..strokeWidth = 2.3
       ..strokeCap = StrokeCap.round
-      ..color = count == 0 ? const Color(0xFFE3EAF2) : const Color(0xFF2589E8);
+      ..color = count == 0 ? const Color(0xFFE7EDF3) : const Color(0xFF59A5D6);
     if (count <= 1) {
       canvas.drawOval(box, pen);
       return;
     }
     final step = 2 * math.pi / count;
-    final gap = math.min(0.16, step * 0.3);
+    final gap = math.min(0.24, step * 0.43);
     for (var i = 0; i < count; i++) {
       canvas.drawArc(box, -math.pi / 2 + i * step + gap / 2, step - gap, false, pen);
     }
@@ -3062,14 +3097,7 @@ class PersonPage extends StatelessWidget {
                 ),
                 child: Column(
                   children: [
-                    Container(
-                      padding: const EdgeInsets.all(4),
-                      decoration: BoxDecoration(
-                        shape: BoxShape.circle,
-                        border: Border.all(color: const Color(0xFF2589E8), width: 2.5),
-                      ),
-                      child: ClipOval(child: Avatar(contact, radius: 58)),
-                    ),
+                    ClipOval(child: Avatar(contact, radius: 58)),
                     const SizedBox(height: 15),
                     Text(
                       name,
@@ -3246,31 +3274,14 @@ class _ChatsPageState extends State<ChatsPage> {
               GestureDetector(
                 onTap: () => Navigator.push(
                     context, MaterialPageRoute(builder: (_) => const ProfilePage())),
-                child: Container(
-                  width: 66,
-                  height: 66,
-                  alignment: Alignment.center,
-                  decoration: BoxDecoration(
-                    shape: BoxShape.circle,
-                    color: Colors.white,
-                    border: Border.all(color: const Color(0xFFDCEBFA), width: 2),
-                    boxShadow: [
-                      BoxShadow(
-                        color: blue.withAlpha(28),
-                        blurRadius: 12,
-                        offset: const Offset(0, 3),
-                      ),
-                    ],
-                  ),
-                  child: ClipOval(
-                    child: SizedBox(
-                      width: 56,
-                      height: 56,
-                      child: Avatar(
-                        Contact(FirebaseAuth.instance.currentUser!.email!.toUpperCase(), '', '', 0,
-                            blue, false, uid: me),
-                        radius: 28,
-                      ),
+                child: ClipOval(
+                  child: SizedBox(
+                    width: 56,
+                    height: 56,
+                    child: Avatar(
+                      Contact(FirebaseAuth.instance.currentUser!.email!.toUpperCase(), '', '', 0,
+                          blue, false, uid: me),
+                      radius: 28,
                     ),
                   ),
                 ),
@@ -5069,6 +5080,7 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
   Future<void> sendOwnClip(Map<String, dynamic> data) => deliver('🗣️ 😜', {
         'text': '',
         'clip': 'custom',
+        'audioKind': 'clip',
         'audio': data['audio'],
         'ext': data['ext'],
         'title': data['title'],
@@ -5403,7 +5415,12 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
       final path = await recorder.stop();
       if (!keep || path == null || length < 1) return;
       final bytes = await File(path).readAsBytes();
-      await deliver('🎤 رسالة صوتية', {'text': '', 'audio': Blob(bytes), 'secs': length});
+      await deliver('🎤 رسالة صوتية', {
+        'text': '',
+        'audio': Blob(bytes),
+        'audioKind': 'voice',
+        'secs': length,
+      });
     } catch (e) {
       show('ما زبط التسجيل: $e');
     }
@@ -5579,14 +5596,14 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
       curve: Curves.easeOutBack,
       builder: (_, scale, child) => Transform.scale(scale: scale, child: child),
       child: Align(
-      alignment: mine ? AlignmentDirectional.centerStart : AlignmentDirectional.centerEnd,
+      alignment: mine ? Alignment.centerLeft : Alignment.centerRight,
       child: GestureDetector(
         onLongPress: () {
           HapticFeedback.mediumImpact();
           options(id, m);
         },
         child: Column(
-          crossAxisAlignment: mine ? CrossAxisAlignment.start : CrossAxisAlignment.end,
+          crossAxisAlignment: mine ? CrossAxisAlignment.end : CrossAxisAlignment.start,
           children: [
             Container(
               constraints: const BoxConstraints(maxWidth: 280),
@@ -5640,82 +5657,94 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
                   else if (sticker != null)
                     stickerFace(sticker)
                   else if (clip != null || audio != null)
-                    Row(
-                      textDirection: TextDirection.ltr,
-                      mainAxisSize: MainAxisSize.max,
-                      crossAxisAlignment: CrossAxisAlignment.center,
-                      children: [
-                        AudioCoverPulse(
-                          playing: playing == id,
-                          ringColor: mine ? Colors.white : const Color(0xFF278FCF),
-                          glowColor: mine
-                              ? const Color(0xFFE9F7FF)
-                              : const Color(0xFF72BCEB),
-                          child: clip != null && clip != 'custom'
-                              ? clipIcon(clip, 44)
-                              : clip == 'custom' && image != null
-                                  ? squarePicture(image, 44)
-                                  : Avatar(
-                                      Contact(
-                                        mine ? 'أنت' : widget.contact.name,
-                                        '',
-                                        '',
-                                        0,
-                                        mine ? blue : widget.contact.color,
-                                        false,
-                                        uid: mine ? me : widget.uid,
-                                      ),
-                                      radius: 22,
+                    Builder(
+                      builder: (context) {
+                        final isVoiceNote = audio != null &&
+                            (m['audioKind'] == 'voice' ||
+                                (clip == null && m['audioKind'] != 'clip'));
+                        final audioLabel = isVoiceNote
+                            ? 'رسالة صوتية'
+                            : (clip == 'custom'
+                                ? ('${m['title'] ?? 'مقطع صوتي'}')
+                                : (clip != null ? clipName(clip) : 'مقطع صوتي'));
+                        return Row(
+                          textDirection: TextDirection.ltr,
+                          mainAxisSize: MainAxisSize.max,
+                          crossAxisAlignment: CrossAxisAlignment.center,
+                          children: [
+                            AudioCoverPulse(
+                              child: clip != null && clip != 'custom'
+                                  ? clipIcon(clip, 46)
+                                  : clip == 'custom' && image != null
+                                      ? squarePicture(image, 46)
+                                      : Avatar(
+                                          Contact(
+                                            mine ? 'أنت' : widget.contact.name,
+                                            '',
+                                            '',
+                                            0,
+                                            mine ? blue : widget.contact.color,
+                                            false,
+                                            uid: mine ? me : widget.uid,
+                                          ),
+                                          radius: 23,
+                                        ),
+                            ),
+                            const SizedBox(width: 8),
+                            Material(
+                              color: mine ? const Color(0xFFF4FAFF) : blue,
+                              shape: const CircleBorder(),
+                              child: InkWell(
+                                customBorder: const CircleBorder(),
+                                onTap: () => toggleAudioMessage(id, m),
+                                child: SizedBox(
+                                  width: 38,
+                                  height: 38,
+                                  child: Center(
+                                    child: Icon(
+                                      playing == id
+                                          ? Icons.pause_rounded
+                                          : Icons.play_arrow_rounded,
+                                      size: 25,
+                                      color: mine ? blue : Colors.white,
                                     ),
-                        ),
-                        const SizedBox(width: 8),
-                        Material(
-                          color: mine ? const Color(0xFFF4FAFF) : blue,
-                          shape: const CircleBorder(),
-                          child: InkWell(
-                            customBorder: const CircleBorder(),
-                            onTap: () => toggleAudioMessage(id, m),
-                            child: SizedBox(
-                              width: 38,
-                              height: 38,
-                              child: Center(
-                                child: Icon(
-                                  playing == id
-                                      ? Icons.pause_rounded
-                                      : Icons.play_arrow_rounded,
-                                  size: 25,
-                                  color: mine ? blue : Colors.white,
+                                  ),
                                 ),
                               ),
                             ),
-                          ),
-                        ),
-                        const SizedBox(width: 9),
-                        Expanded(
-                          child: FutureBuilder<AudioWaveData?>(
-                            future: waveformForMessage(id, m),
-                            builder: (context, snapshot) => AudioWaveformProgress(
-                              data: snapshot.data,
-                              active: activePlaybackId == id,
-                              position: playbackPosition,
-                              duration: playbackDuration,
-                              fallbackSeconds: secs,
-                              playedColor: mine
-                                  ? const Color(0xFFF7FCFF)
-                                  : const Color(0xFF168BD6),
-                              unplayedColor: mine
-                                  ? const Color(0xFFAEDCF8)
-                                  : const Color(0xFFC9D3DC),
-                              timeColor: mine
-                                  ? const Color(0xFFD9EFFB)
-                                  : const Color(0xFF8493A1),
-                              onSeek: (position) => seekAudioMessage(id, m, position),
-                              playbackRate: playbackRate,
-                              onRateTap: cyclePlaybackRate,
+                            const SizedBox(width: 9),
+                            Expanded(
+                              child: FutureBuilder<AudioWaveData?>(
+                                future: waveformForMessage(id, m),
+                                builder: (context, snapshot) => AudioWaveformProgress(
+                                  data: snapshot.data,
+                                  active: activePlaybackId == id,
+                                  position: playbackPosition,
+                                  duration: playbackDuration,
+                                  fallbackSeconds: secs,
+                                  playedColor: mine
+                                      ? const Color(0xFFF7FCFF)
+                                      : const Color(0xFF168BD6),
+                                  unplayedColor: mine
+                                      ? const Color(0xFFAEDCF8)
+                                      : const Color(0xFFC9D3DC),
+                                  timeColor: mine
+                                      ? const Color(0xFFD9EFFB)
+                                      : const Color(0xFF8493A1),
+                                  onSeek: (position) => seekAudioMessage(id, m, position),
+                                  playbackRate: playbackRate,
+                                  showRate: playing == id,
+                                  onRateTap: cyclePlaybackRate,
+                                  label: audioLabel,
+                                  labelIcon: isVoiceNote
+                                      ? Icons.mic_rounded
+                                      : Icons.music_note_rounded,
+                                ),
+                              ),
                             ),
-                          ),
-                        ),
-                      ],
+                          ],
+                        );
+                      },
                     )
                   else
                     Text('${m['text']}', style: TextStyle(fontSize: 16, color: color)),
