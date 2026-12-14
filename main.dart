@@ -5877,7 +5877,8 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
     final now = FieldValue.serverTimestamp();
     final last = {'last': summary, 'lastFrom': me, 'lastAt': now};
     final batch = db.batch();
-    batch.set(messages.doc(), {
+    final messageRef = messages.doc();
+    batch.set(messageRef, {
       ...content,
       'from': me,
       'at': now,
@@ -5888,7 +5889,7 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
     batch.update(friendDoc(widget.uid, me), {...last, 'unread': FieldValue.increment(1)});
     try {
       await batch.commit();
-      unawaited(server('notify', {'to': widget.uid}));
+      unawaited(server('notify', {'to': widget.uid, 'messageId': messageRef.id}));
     } on FirebaseException catch (e) {
       show('ما انبعتت: ${e.code}');
     }
@@ -6030,6 +6031,12 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
       return show(detail);
     }
 
+    // Tell the recipient device to remove this exact message's notification.
+    unawaited(server('cancelNotification', {
+      'to': widget.uid,
+      'messageId': id,
+    }));
+
     if (file != null) {
       try {
         await deleteParts(files.doc(file).collection('parts'));
@@ -6059,11 +6066,6 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
       }
 
       if (deletedMessageIsLatest) {
-        unawaited(server('cancelNotification', {
-          'to': widget.uid,
-          'sender': me,
-          'messageId': id,
-        }));
         final previewUpdate = {
           'last': 'تم حذف رسالة',
           'lastFrom': FieldValue.delete(),

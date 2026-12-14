@@ -246,16 +246,44 @@ jobs:
 
           class Notify : BroadcastReceiver() {
               override fun onReceive(context: Context, intent: Intent) {
-                  // A data-only FCM event can remove the notification for a deleted message.
+                  val notificationPrefs = context.getSharedPreferences(
+                      "walak_notifications", Context.MODE_PRIVATE
+                  )
                   val action = intent.getStringExtra("action")
+
+                  // Store the cancellation marker as well as removing a visible notification.
+                  // This covers the race where the cancel push arrives before the original push.
                   if (action == "cancel_notification" || action == "delete_notification") {
                       val senderToCancel = intent.getStringExtra("sender")
                           ?: intent.getStringExtra("from")
                           ?: return
-                      context.getSystemService(NotificationManager::class.java)
-                          .cancel(senderToCancel.hashCode())
+                      val messageIdToCancel = intent.getStringExtra("messageId") ?: return
+                      if (!senderToCancel.all { it.isLetterOrDigit() } ||
+                          messageIdToCancel.isBlank()) return
+
+                      val now = System.currentTimeMillis()
+                      val editor = notificationPrefs.edit()
+                          .putLong("cancelled_at_$messageIdToCancel", now)
+
+                      // Do not cancel a newer notification from the same person.
+                      if (notificationPrefs.getString("message_$senderToCancel", null) ==
+                          messageIdToCancel) {
+                          context.getSystemService(NotificationManager::class.java)
+                              .cancel(senderToCancel.hashCode())
+                          editor.remove("message_$senderToCancel")
+                      }
+
+                      // Bound the local cancellation history to the last seven days.
+                      for ((key, value) in notificationPrefs.all) {
+                          if (key.startsWith("cancelled_at_") &&
+                              value is Long && now - value > 7L * 24 * 60 * 60 * 1000) {
+                              editor.remove(key)
+                          }
+                      }
+                      editor.apply()
                       return
                   }
+
                   val sender = intent.getStringExtra("sender") ?: return
                   val rawTitle = intent.getStringExtra("title") ?: return
                   // A message notification must look like a message, not a phone call.
@@ -271,6 +299,18 @@ jobs:
                       else -> rawBody.trim().ifBlank { "أرسل لك رسالة" }
                   }
                   if (!sender.all { it.isLetterOrDigit() } || isOpen(context)) return
+
+                  // Remember which message currently owns this sender's notification.
+                  // A late cancellation for an older message must not clear a newer one.
+                  val messageId = intent.getStringExtra("messageId") ?: ""
+                  if (messageId.isNotBlank()) {
+                      if (notificationPrefs.getLong("cancelled_at_$messageId", 0L) > 0L) {
+                          return
+                      }
+                      notificationPrefs.edit()
+                          .putString("message_$sender", messageId)
+                          .apply()
+                  }
 
                   val file = File(context.filesDir, "avatar_$sender")
                   val photo = (if (file.exists()) BitmapFactory.decodeFile(file.path) else null)
