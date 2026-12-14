@@ -4446,6 +4446,15 @@ class ChatRoom extends StatefulWidget {
 class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
   static const emojis = ['👍', '❤️', '😂', '😘'];
   final input = TextEditingController();
+  final inputFocus = FocusNode();
+  bool composerPanelOpen = false;
+  bool showingStickerGrid = false;
+  bool onlyFavoriteStickers = false;
+  int selectedEmojiCategory = 0;
+  final Map<String, int> emojiUsage = {};
+  final Map<String, int> stickerUsage = {};
+  final Set<String> favoriteStickerKeys = {};
+  File? composerPrefsFile;
   final me = FirebaseAuth.instance.currentUser!.uid;
   final recorder = AudioRecorder();
   final player = AudioPlayer();
@@ -4481,6 +4490,8 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
     super.initState();
     ChatRoom.open = widget.uid;
     WidgetsBinding.instance.addObserver(this);
+    inputFocus.addListener(handleInputFocus);
+    unawaited(loadComposerPreferences());
     final ids = [me, widget.uid]..sort();
     final chatId = ids.join('_');
     messages = db.collection('chats').doc(chatId).collection('messages');
@@ -4616,6 +4627,8 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
     reacting.cancel();
     recorder.dispose();
     player.dispose();
+    inputFocus.removeListener(handleInputFocus);
+    inputFocus.dispose();
     input.dispose();
     query.dispose();
     super.dispose();
@@ -5075,13 +5088,112 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
     }
   }
 
-  static const chatEmojis = [
-    '😀', '😃', '😄', '😁', '😆', '😂', '🤣', '😊', '😉', '😍', '🥰',
-    '😘', '😋', '😎', '🤩', '🥳', '😏', '🙄', '😒', '😔', '😢', '😭',
-    '😡', '🤯', '😱', '🥶', '🤔', '🤫', '🫡', '🤗', '🤝', '🙏', '👏',
-    '👍', '👎', '👌', '❤️', '🧡', '💛', '💚', '💙', '💜', '💔', '🔥',
-    '🎉', '💯', '✨', '🌹', '☕', '🍕', '⚽', '🚀',
+  static const emojiCategories = <List<String>>[
+    ['😂','❤️','😍','🥰','😘','😊','🤣','👍','🙏','🔥','😭','😉'],
+    ['😀','😃','😄','😁','😆','😅','😂','🤣','🥲','😊','😇','🙂','🙃','😉','😌','😍','🥰','😘','😋','😛','😜','🤪','😝','🤗','🤭','🤫','🤔','🫡','🤐','😏','😒','🙄','😬','😔','🥺','😴','🤤','😪','😵','🤯','🥳','🤩','😎','🤓','🧐','😕','🙁','😮','😯','😲','😳','😨','😰','😥','😢','😭','😱','😖','😞','😓','😩','😫','🥱','😤','😡','😠','🤬','😈','👿','💀','💩','🤡','👻','👽','🤖','🎃','👍','👎','👌','✌️','🤞','🤟','🤘','🤙','👈','👉','👆','👇','✋','👋','💪','🙏','👏','🙌','🫶','🤝','💅','👀','❤️','🧡','💛','💚','💙','💜','🖤','🤍','🤎','💔','❣️','💕','💞','💓','💗','💖','💘','💝','💟','💋','💯','💢','💥','💫','💦','💨','💤'],
+    ['🐶','🐱','🐭','🐹','🐰','🦊','🐻','🐼','🐨','🐯','🦁','🐮','🐷','🐸','🐵','🙈','🙉','🙊','🐔','🐧','🐦','🐤','🦆','🦅','🦉','🦇','🐺','🐴','🦄','🐝','🐛','🦋','🐌','🐞','🐜','🕷️','🦂','🐢','🐍','🦎','🦖','🐙','🦑','🦐','🦀','🐠','🐟','🐬','🐳','🦈','🐊','🌵','🌲','🌳','🌴','🌱','🌿','☘️','🍀','🪴','🌷','🌹','🌺','🌸','🌼','🌻','🌞','🌝','🌙','⭐','🌟','✨','⚡','🔥','🌈','☀️','🌧️','❄️','🌊'],
+    ['🍏','🍎','🍐','🍊','🍋','🍌','🍉','🍇','🍓','🫐','🍒','🍑','🥭','🍍','🥥','🥝','🍅','🍆','🥑','🥦','🥬','🥒','🌶️','🫑','🌽','🥕','🫒','🧄','🧅','🥔','🍠','🥐','🥯','🍞','🥖','🧀','🥚','🍳','🥞','🧇','🥓','🥩','🍗','🍖','🌭','🍔','🍟','🍕','🥪','🌮','🌯','🥗','🍝','🍜','🍲','🍛','🍣','🍱','🥟','🍤','🍙','🍚','🍧','🍨','🍦','🥧','🧁','🍰','🎂','🍮','🍭','🍬','🍫','🍿','🍩','🍪','🍯','🥛','☕','🫖','🍵','🧃','🥤','🧋','🍺','🍻','🥂','🍷','🥃','🍸','🍹','🧉','🍾'],
+    ['⚽','🏀','🏈','⚾','🥎','🎾','🏐','🏉','🥏','🎱','🏓','🏸','🏒','🏑','🥍','🏏','🥅','⛳','🏹','🎣','🤿','🥊','🥋','🎽','🛹','🛼','⛸️','🥌','🎿','⛷️','🏂','🏋️','🤼','🤸','⛹️','🤺','🤾','🏌️','🏇','🧘','🏄','🏊','🚴','🚵','🧗','🏃','🚶','🕺','💃','👯','🎪','🎭','🎨','🎬','🎤','🎧','🎼','🎹','🥁','🎷','🎺','🎸','🪕','🎻','🎲','🎯','🎳','🎮','🕹️','🧩'],
+    ['🚗','🚕','🚙','🚌','🚎','🏎️','🚓','🚑','🚒','🚐','🛻','🚚','🚛','🚜','🛵','🏍️','🛺','🚲','🛴','🚨','🚔','🚃','🚋','🚄','🚅','🚂','✈️','🛫','🛬','🚀','🛸','🚁','🛶','⛵','🚤','🛳️','🚢','⚓','🗺️','🗽','🗼','🏰','🏯','🏟️','🎡','🎢','🎠','🏖️','🏝️','🏜️','🌋','⛰️','🏕️','⛺','🏠','🏡','🏢','🏥','🏨','🏫','🕌','🕍','🛕','🌃','🌆','🌇','🌉'],
+    ['⌚','📱','📲','💻','⌨️','🖥️','🖨️','🖱️','💽','💾','💿','📀','📷','📸','📹','🎥','📽️','🎞️','📞','☎️','📺','📻','🎙️','🎛️','🧭','⏱️','⏲️','⏰','🕰️','⌛','⏳','📡','🔋','🔌','💡','🔦','🕯️','🧯','💸','💵','💴','💶','💷','🪙','💰','💳','🧾','💎','🧰','🔧','🔨','🛠️','⛏️','🪓','🔩','⚙️','🧱','🔒','🔓','🔑','🪄','🎁','🎈','🎀','🎊','🎉','📦','📫','✉️','📧','📁','📂','📅','🗓️','📌','📍','📎','✂️'],
+    ['❤️','🧡','💛','💚','💙','💜','🖤','🤍','🤎','💔','❣️','💕','💞','💓','💗','💖','💘','💝','💟','☮️','✝️','☪️','🕉️','☸️','✡️','🔯','🕎','☯️','♈','♉','♊','♋','♌','♍','♎','♏','♐','♑','♒','♓','⚛️','☢️','☣️','🆔','❌','⭕','🛑','⛔','🚫','❗','❓','‼️','⁉️','⚠️','♻️','✅','❎','➕','➖','➗','✖️','™️','©️','®️','🔚','🔙','🔛','🔝','🔜','⬆️','⬇️','⬅️','➡️','↗️','↘️','↙️','↖️'],
   ];
+  static const emojiCategoryIcons = <IconData>[
+    Icons.history_rounded,
+    Icons.emoji_emotions_outlined,
+    Icons.pets_outlined,
+    Icons.restaurant_outlined,
+    Icons.sports_soccer,
+    Icons.directions_car_outlined,
+    Icons.lightbulb_outline_rounded,
+    Icons.favorite_border_rounded,
+  ];
+
+  void handleInputFocus() {
+    if (inputFocus.hasFocus && composerPanelOpen && mounted) {
+      setState(() => composerPanelOpen = false);
+    }
+  }
+
+  void toggleComposerPanel() {
+    final open = !composerPanelOpen;
+    FocusScope.of(context).unfocus();
+    setState(() {
+      composerPanelOpen = open;
+      if (open) {
+        showingStickerGrid = false;
+        onlyFavoriteStickers = false;
+        selectedEmojiCategory = 0;
+      }
+    });
+    if (!open) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) inputFocus.requestFocus();
+      });
+    }
+  }
+
+  Future<void> loadComposerPreferences() async {
+    try {
+      final directory = await getApplicationSupportDirectory();
+      composerPrefsFile = File(directory.path + '/composer_preferences_' + me + '.json');
+      if (await composerPrefsFile!.exists()) {
+        final decoded = jsonDecode(await composerPrefsFile!.readAsString());
+        if (decoded is Map) {
+          final emojiPrefs = decoded['emojiUsage'];
+          if (emojiPrefs is Map) {
+            for (final entry in emojiPrefs.entries) {
+              if (entry.key is String && entry.value is num) {
+                emojiUsage[entry.key as String] = (entry.value as num).toInt();
+              }
+            }
+          }
+          final stickerPrefs = decoded['stickerUsage'];
+          if (stickerPrefs is Map) {
+            for (final entry in stickerPrefs.entries) {
+              if (entry.key is String && entry.value is num) {
+                stickerUsage[entry.key as String] = (entry.value as num).toInt();
+              }
+            }
+          }
+          final favorites = decoded['favoriteStickerKeys'];
+          if (favorites is List) {
+            favoriteStickerKeys.addAll(favorites.whereType<String>());
+          }
+        }
+      }
+    } catch (error) {
+      debugPrint('Could not load emoji/sticker preferences: $error');
+    }
+    if (mounted) setState(() {});
+  }
+
+  Future<void> saveComposerPreferences() async {
+    final file = composerPrefsFile;
+    if (file == null) return;
+    try {
+      await file.writeAsString(
+        jsonEncode({
+          'emojiUsage': emojiUsage,
+          'stickerUsage': stickerUsage,
+          'favoriteStickerKeys': favoriteStickerKeys.toList(),
+        }),
+        flush: true,
+      );
+    } catch (error) {
+      debugPrint('Could not save emoji/sticker preferences: $error');
+    }
+  }
+
+  List<String> currentEmojiList() {
+    if (selectedEmojiCategory == 0) {
+      final ordered = emojiUsage.entries.toList()
+        ..sort((a, b) => b.value.compareTo(a.value));
+      final mostUsed = ordered.map((entry) => entry.key).take(80).toList();
+      return mostUsed.isEmpty ? emojiCategories.first : mostUsed;
+    }
+    return emojiCategories[selectedEmojiCategory];
+  }
 
   void insertChatEmoji(String emoji) {
     final value = input.value;
@@ -5093,59 +5205,141 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
       text: next,
       selection: TextSelection.collapsed(offset: start + emoji.length),
     );
+    emojiUsage[emoji] = (emojiUsage[emoji] ?? 0) + 1;
+    if (mounted) setState(() {});
+    unawaited(saveComposerPreferences());
   }
-  void pickSticker() {
-    final assets = Media.inside('stickers', Media.pictures);
-    final builtInStatic = assets.where((p) => !p.toLowerCase().endsWith('.gif')).toList();
-    final builtInAnimated = assets.where((p) => p.toLowerCase().endsWith('.gif')).toList();
-    final builtInEmojis = stickers;
-    final added = myStickers.limit(100).snapshots();
 
-    showModalBottomSheet<void>(
-      context: context,
-      isScrollControlled: true,
-      backgroundColor: Colors.white,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+  void toggleFavoriteSticker(String key) {
+    setState(() {
+      if (favoriteStickerKeys.contains(key)) {
+        favoriteStickerKeys.remove(key);
+      } else {
+        favoriteStickerKeys.add(key);
+      }
+    });
+    unawaited(saveComposerPreferences());
+  }
+
+  void useSticker(String key) {
+    stickerUsage[key] = (stickerUsage[key] ?? 0) + 1;
+    unawaited(saveComposerPreferences());
+  }
+
+  Widget emojiPanelGrid() {
+    final emojis = currentEmojiList();
+    return GridView.builder(
+      padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+      itemCount: emojis.length,
+      gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+        crossAxisCount: 8,
+        mainAxisSpacing: 0,
+        crossAxisSpacing: 0,
+        childAspectRatio: 1.08,
       ),
-      builder: (sheet) => SafeArea(
-        child: SizedBox(
-          height: MediaQuery.of(sheet).size.height * 0.72,
-          child: StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
-            stream: added,
-            builder: (context, snap) {
-              final docs = snap.data?.docs ??
-                  const <QueryDocumentSnapshot<Map<String, dynamic>>>[];
+      itemBuilder: (context, index) => InkWell(
+        onTap: () => insertChatEmoji(emojis[index]),
+        borderRadius: BorderRadius.circular(7),
+        child: Center(child: Text(emojis[index], style: const TextStyle(fontSize: 25))),
+      ),
+    );
+  }
 
-              Widget addTile({
-                required IconData icon,
-                required String label,
-                required VoidCallback action,
-              }) =>
-                  InkWell(
-                    onTap: () {
-                      Navigator.pop(sheet);
-                      action();
-                    },
-                    borderRadius: BorderRadius.circular(16),
-                    child: Column(
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      children: [
-                        Icon(icon, size: 38, color: blue),
-                        const SizedBox(height: 5),
-                        Text(label, textAlign: TextAlign.center,
-                            style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700)),
-                      ],
-                    ),
-                  );
+  Widget emojiCategoryBar() {
+    const labels = [
+      'الأكثر استخداماً',
+      'الوجوه',
+      'الحيوانات والطبيعة',
+      'الأطعمة',
+      'الأنشطة',
+      'السفر والأماكن',
+      'الأشياء',
+      'الرموز',
+    ];
+    return SizedBox(
+      height: 37,
+      child: Row(
+        mainAxisAlignment: MainAxisAlignment.spaceAround,
+        children: List.generate(emojiCategoryIcons.length, (index) {
+          final selected = selectedEmojiCategory == index;
+          return IconButton(
+            tooltip: labels[index],
+            visualDensity: VisualDensity.compact,
+            constraints: const BoxConstraints.tightFor(width: 38, height: 35),
+            padding: EdgeInsets.zero,
+            onPressed: () => setState(() => selectedEmojiCategory = index),
+            icon: Icon(emojiCategoryIcons[index], size: 20, color: selected ? blue : grey),
+            style: IconButton.styleFrom(
+              backgroundColor: selected ? navy2 : Colors.transparent,
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+            ),
+          );
+        }),
+      ),
+    );
+  }
 
-              Widget userSticker(QueryDocumentSnapshot<Map<String, dynamic>> d) {
-                final data = d.data();
-                final blob = data['data'] as Blob;
-                final animated = data['kind'] == 'gif';
-                return InkWell(
-                  onTap: () {
-                    Navigator.pop(sheet);
+  Widget stickerGrid(List<QueryDocumentSnapshot<Map<String, dynamic>>> docs) {
+    final entries = <Map<String, dynamic>>[];
+    for (final asset in Media.inside('stickers', Media.pictures)) {
+      entries.add({'key': 'asset:' + asset, 'asset': asset});
+    }
+    for (final sticker in stickers) {
+      entries.add({'key': 'builtin:' + sticker, 'asset': sticker});
+    }
+    for (final saved in docs) {
+      final data = saved.data();
+      if (data['data'] is Blob && data['audio'] == null) {
+        entries.add({'key': 'user:' + saved.id, 'doc': saved});
+      }
+    }
+    entries.sort((a, b) {
+      final countA = stickerUsage[a['key'] as String] ?? 0;
+      final countB = stickerUsage[b['key'] as String] ?? 0;
+      return countB.compareTo(countA);
+    });
+    final visible = onlyFavoriteStickers
+        ? entries.where((entry) => favoriteStickerKeys.contains(entry['key'])).toList()
+        : entries;
+    if (visible.isEmpty) {
+      return Center(
+        child: Text(
+          onlyFavoriteStickers ? 'اضغط ⭐ على أي ملصق ليظهر هنا' : 'ما في ملصقات لعرضها حالياً',
+          style: const TextStyle(color: grey),
+        ),
+      );
+    }
+    return GridView.builder(
+      padding: const EdgeInsets.all(6),
+      itemCount: visible.length,
+      gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+        crossAxisCount: 4,
+        mainAxisSpacing: 5,
+        crossAxisSpacing: 5,
+        childAspectRatio: 1,
+      ),
+      itemBuilder: (context, index) {
+        final entry = visible[index];
+        final key = entry['key'] as String;
+        final asset = entry['asset'] as String?;
+        final saved = entry['doc'] as QueryDocumentSnapshot<Map<String, dynamic>>?;
+        final animated = asset?.toLowerCase().endsWith('.gif') ??
+            (saved != null && saved.data()['kind'] == 'gif');
+        return Stack(
+          fit: StackFit.expand,
+          children: [
+            Material(
+              color: const Color(0xFFF7F9FC),
+              borderRadius: BorderRadius.circular(12),
+              child: InkWell(
+                borderRadius: BorderRadius.circular(12),
+                onTap: () {
+                  useSticker(key);
+                  setState(() => composerPanelOpen = false);
+                  if (asset != null) {
+                    deliver('🤪 ملصق', {'text': '', 'sticker': asset});
+                  } else if (saved != null) {
+                    final blob = saved.data()['data'] as Blob;
                     deliver(
                       animated ? '🎞️ ملصق متحرك' : '🤪 ملصق',
                       {
@@ -5154,126 +5348,139 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
                         'image': blob,
                       },
                     );
-                  },
-                  onLongPress: () {
-                    Navigator.pop(sheet);
-                    manage(d);
-                  },
-                  borderRadius: BorderRadius.circular(14),
-                  child: Padding(
-                    padding: const EdgeInsets.all(7),
-                    child: Image.memory(blob.bytes, fit: BoxFit.contain, gaplessPlayback: true),
+                  }
+                },
+                onLongPress: saved == null
+                    ? null
+                    : () {
+                        setState(() => composerPanelOpen = false);
+                        manage(saved);
+                      },
+                child: Padding(
+                  padding: const EdgeInsets.all(6),
+                  child: asset != null
+                      ? FittedBox(fit: BoxFit.contain, child: stickerFace(asset))
+                      : Image.memory(
+                          (saved!.data()['data'] as Blob).bytes,
+                          fit: BoxFit.contain,
+                          gaplessPlayback: true,
+                        ),
+                ),
+              ),
+            ),
+            PositionedDirectional(
+              top: 0,
+              end: 0,
+              child: SizedBox(
+                width: 26,
+                height: 26,
+                child: IconButton(
+                  tooltip: favoriteStickerKeys.contains(key) ? 'إزالة من المفضلة' : 'إضافة للمفضلة',
+                  padding: EdgeInsets.zero,
+                  constraints: const BoxConstraints.tightFor(width: 26, height: 26),
+                  onPressed: () => toggleFavoriteSticker(key),
+                  icon: Icon(
+                    favoriteStickerKeys.contains(key) ? Icons.star_rounded : Icons.star_border_rounded,
+                    size: 17,
+                    color: favoriteStickerKeys.contains(key) ? yellow : grey,
                   ),
-                );
-              }
+                ),
+              ),
+            ),
+            if (animated)
+              PositionedDirectional(
+                start: 5,
+                bottom: 4,
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 1),
+                  decoration: BoxDecoration(
+                    color: Colors.black54,
+                    borderRadius: BorderRadius.circular(5),
+                  ),
+                  child: const Text('GIF', style: TextStyle(color: Colors.white, fontSize: 8, fontWeight: FontWeight.w800)),
+                ),
+              ),
+          ],
+        );
+      },
+    );
+  }
 
-              Widget emojiTile(String emoji) => InkWell(
-                    onTap: () => insertChatEmoji(emoji),
-                    borderRadius: BorderRadius.circular(14),
-                    child: Center(
-                      child: Text(emoji, style: const TextStyle(fontSize: 31)),
+  Widget composerPanel() {
+    return SizedBox(
+      height: 272,
+      child: DecoratedBox(
+        decoration: const BoxDecoration(
+          color: Colors.white,
+          border: Border(top: BorderSide(color: Color(0xFFE8EEF5))),
+        ),
+        child: Column(
+          children: [
+            SizedBox(
+              height: 40,
+              child: Row(
+                children: [
+                  IconButton(
+                    tooltip: 'الإيموجي',
+                    onPressed: () => setState(() {
+                      showingStickerGrid = false;
+                      selectedEmojiCategory = 0;
+                    }),
+                    icon: Icon(Icons.emoji_emotions_outlined, color: showingStickerGrid ? grey : blue),
+                  ),
+                  IconButton(
+                    tooltip: 'الملصقات',
+                    onPressed: () => setState(() {
+                      showingStickerGrid = true;
+                      onlyFavoriteStickers = false;
+                    }),
+                    icon: Icon(Icons.sticky_note_2_outlined, color: showingStickerGrid ? blue : grey),
+                  ),
+                  const Spacer(),
+                  if (showingStickerGrid) ...[
+                    IconButton(
+                      tooltip: 'إضافة ملصق ثابت',
+                      onPressed: () {
+                        setState(() => composerPanelOpen = false);
+                        unawaited(addSticker());
+                      },
+                      icon: const Icon(Icons.add_photo_alternate_outlined, color: blue),
                     ),
-                  );
-
-              Widget assetSticker(String sticker) => InkWell(
-                    onTap: () {
-                      Navigator.pop(sheet);
-                      deliver('🤪 ملصق', {'text': '', 'sticker': sticker});
-                    },
-                    borderRadius: BorderRadius.circular(14),
-                    child: Padding(
-                      padding: const EdgeInsets.all(7),
-                      child: FittedBox(fit: BoxFit.scaleDown, child: stickerFace(sticker)),
+                    IconButton(
+                      tooltip: 'إضافة GIF متحرك',
+                      onPressed: () {
+                        setState(() => composerPanelOpen = false);
+                        unawaited(addGifSticker());
+                      },
+                      icon: const Icon(Icons.gif, color: blue),
                     ),
-                  );
-
-              Widget grid({required bool animated, required bool all}) {
-                final saved = docs.where((d) {
-                  final data = d.data();
-                  if (data['data'] == null) return false;
-                  return all || ((data['kind'] == 'gif') == animated);
-                }).toList();
-                final assetsForTab = all
-                    ? [...builtInStatic, ...builtInAnimated, ...builtInEmojis]
-                    : (animated ? builtInAnimated : [...builtInStatic, ...builtInEmojis]);
-                final children = <Widget>[];
-                if (all || !animated) {
-                  children.addAll(chatEmojis.map(emojiTile));
-                  children.add(addTile(
-                    icon: Icons.add_photo_alternate_outlined,
-                    label: 'إضافة ملصق ثابت',
-                    action: addSticker,
-                  ));
-                }
-                if (all || animated) {
-                  children.add(addTile(
-                    icon: Icons.gif,
-                    label: 'إضافة GIF متحرك',
-                    action: addGifSticker,
-                  ));
-                }
-                children.addAll(saved.map(userSticker));
-                children.addAll(assetsForTab.map(assetSticker));
-                return GridView.count(
-                  crossAxisCount: 3,
-                  padding: const EdgeInsets.all(12),
-                  mainAxisSpacing: 8,
-                  crossAxisSpacing: 8,
-                  children: children,
-                );
-              }
-
-              Widget favoritesGrid() {
-                final saved = docs.where((d) => d.data()['data'] != null).toList();
-                if (saved.isEmpty) {
-                  return const Center(
-                    child: Text('الملصقات التي تحفظها ستظهر هنا ⭐',
-                        style: TextStyle(color: grey)),
-                  );
-                }
-                return GridView.count(
-                  crossAxisCount: 3,
-                  padding: const EdgeInsets.all(12),
-                  mainAxisSpacing: 8,
-                  crossAxisSpacing: 8,
-                  children: saved.map(userSticker).toList(),
-                );
-              }
-
-              return DefaultTabController(
-                length: 4,
-                child: Column(
-                  children: [
-                    const SizedBox(height: 12),
-                    const Text('الإيموجي والملصقات',
-                        style: TextStyle(fontSize: 18, fontWeight: FontWeight.w900, color: navy)),
-                    const TabBar(
-                      isScrollable: true,
-                      labelColor: blue,
-                      unselectedLabelColor: grey,
-                      indicatorColor: blue,
-                      tabs: [
-                        Tab(text: 'الكل'),
-                        Tab(text: 'ملصقات ثابتة'),
-                        Tab(text: 'GIF متحركة'),
-                        Tab(text: 'المفضلة ⭐'),
-                      ],
-                    ),
-                    Expanded(
-                      child: TabBarView(
-                        children: [
-                          grid(animated: false, all: true),
-                          grid(animated: false, all: false),
-                          grid(animated: true, all: false),
-                          favoritesGrid(),
-                        ],
+                    IconButton(
+                      tooltip: onlyFavoriteStickers ? 'عرض كل الملصقات' : 'المفضلة',
+                      onPressed: () => setState(() => onlyFavoriteStickers = !onlyFavoriteStickers),
+                      icon: Icon(
+                        onlyFavoriteStickers ? Icons.star_rounded : Icons.star_border_rounded,
+                        color: onlyFavoriteStickers ? yellow : grey,
+                        size: 21,
                       ),
                     ),
                   ],
-                ),
-              );
-            },
-          ),
+                ],
+              ),
+            ),
+            Expanded(
+              child: showingStickerGrid
+                  ? StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
+                      stream: myStickers.limit(100).snapshots(),
+                      builder: (context, snap) {
+                        if (snap.hasError) return const Center(child: Text('تعذر تحميل الملصقات'));
+                        if (!snap.hasData) return const Center(child: CircularProgressIndicator(strokeWidth: 2));
+                        return stickerGrid(snap.data!.docs);
+                      },
+                    )
+                  : emojiPanelGrid(),
+            ),
+            if (!showingStickerGrid) emojiCategoryBar(),
+          ],
         ),
       ),
     );
@@ -5729,11 +5936,15 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
       final recipient = friendDoc(widget.uid, me);
       final recipientData = (await recipient.get()).data();
       final unread = (recipientData?['unread'] as num?)?.toInt() ?? 0;
-      final note = {'last': 'تمت إزالة الرسالة', 'lastFrom': me};
       if (last) {
-        await friendDoc(me, widget.uid).update(note);
+        // Hide the deleted sender and original text from the conversation preview.
+        await friendDoc(me, widget.uid).update({
+          'last': 'تم حذف رسالة',
+          'lastFrom': FieldValue.delete(),
+        });
         await recipient.update({
-          ...note,
+          'last': 'تم حذف رسالة',
+          'lastFrom': FieldValue.delete(),
           if (!wasRead && unread > 0) 'unread': FieldValue.increment(-1),
         });
       } else if (!wasRead && unread > 0) {
@@ -6109,13 +6320,14 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
     }
     return Row(
       children: [
-        tileButton('sticker', 'إيموجي وملصقات', pickSticker, 33, Colors.white),
+        tileButton('sticker', 'إيموجي وملصقات', toggleComposerPanel, 33, Colors.white),
         const SizedBox(width: 2),
         tileButton('dj', 'مقاطع صوتية', pickClip, 33, Colors.white),
         const SizedBox(width: 4),
         Expanded(
           child: TextField(
             controller: input,
+            focusNode: inputFocus,
             minLines: 1,
             maxLines: 4,
             textInputAction: TextInputAction.send,
@@ -6337,6 +6549,13 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
               padding: const EdgeInsets.fromLTRB(8, 8, 8, 6),
               child: composer(),
             ),
+            if (!recording)
+              AnimatedSize(
+                duration: const Duration(milliseconds: 190),
+                curve: Curves.easeOutCubic,
+                alignment: Alignment.topCenter,
+                child: composerPanelOpen ? composerPanel() : const SizedBox.shrink(),
+              ),
           ],
         ),
       ),
