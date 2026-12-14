@@ -10,6 +10,8 @@ import 'package:firebase_core/firebase_core.dart';
 import 'package:file_selector/file_selector.dart';
 import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:audioplayers/audioplayers.dart' hide Source;
+import 'package:just_waveform/just_waveform.dart' as jw;
+import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:google_mlkit_subject_segmentation/google_mlkit_subject_segmentation.dart';
@@ -34,22 +36,17 @@ Future<void> main() async {
   runApp(const WalakApp());
 }
 
-const bg = Colors.white;
-const surface = Color(0xFFF0F2F5);
-const blue = Color(0xFF1890FF);
-const navy = Color(0xFF0E1C38);
-const navy2 = Color(0xFF1C2F55);
-const paper = Color(0xFFE9EFF9);
-const lightNavy = Color(0xFF3D5E99);
+const bg = Color(0xFFF2F6FC);
+const surface = Colors.white;
+const blue = Color(0xFF2196F3);
+const navy = Color(0xFF17324D);
+const navy2 = Color(0xFFEAF4FF);
+const paper = Color(0xFFF3F7FB);
+const lightNavy = Color(0xFFEAF4FF);
 const orange = Color(0xFFFF5722);
-const yellow = Color(0xFFFFB700);
-const ink = Color(0xFF122345);
-const grey = Color(0xFF65676B);
-const brand = LinearGradient(
-  colors: [orange, yellow],
-  begin: Alignment.topRight,
-  end: Alignment.bottomLeft,
-);
+const yellow = Color(0xFFFFC247);
+const ink = Color(0xFF20384D);
+const grey = Color(0xFF687887);
 
 class Contact {
   const Contact(this.name, this.last, this.time, this.unread, this.color, this.online, {this.uid});
@@ -78,16 +75,43 @@ class WalakApp extends StatelessWidget {
       title: 'ولك الووو',
       debugShowCheckedModeBanner: false,
       theme: ThemeData(
-        colorScheme: ColorScheme.fromSeed(seedColor: blue, primary: blue, surface: bg),
+        colorScheme: ColorScheme.fromSeed(
+          seedColor: blue,
+          primary: blue,
+          surface: Colors.white,
+          brightness: Brightness.light,
+        ),
         scaffoldBackgroundColor: bg,
         appBarTheme: const AppBarTheme(
-            backgroundColor: navy, foregroundColor: Colors.white, surfaceTintColor: navy),
-        navigationBarTheme: const NavigationBarThemeData(
-          backgroundColor: navy,
-          indicatorColor: orange,
-          height: 72,
-          labelTextStyle: WidgetStatePropertyAll(
-              TextStyle(color: Colors.white, fontSize: 12, fontWeight: FontWeight.w600)),
+          backgroundColor: Colors.white,
+          foregroundColor: navy,
+          surfaceTintColor: Colors.white,
+          elevation: 0,
+          scrolledUnderElevation: 0,
+          systemOverlayStyle: SystemUiOverlayStyle.dark,
+        ),
+        navigationBarTheme: NavigationBarThemeData(
+          backgroundColor: Colors.white,
+          indicatorColor: const Color(0xFFE4F2FF),
+          height: 68,
+          elevation: 2,
+          labelTextStyle: WidgetStateProperty.resolveWith<TextStyle>((states) {
+            final selected = states.contains(WidgetState.selected);
+            return TextStyle(
+              color: selected ? blue : grey,
+              fontSize: 11,
+              fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+            );
+          }),
+        ),
+        cardTheme: CardThemeData(
+          color: Colors.white,
+          elevation: 0,
+          margin: EdgeInsets.zero,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(16),
+            side: const BorderSide(color: Color(0xFFE8EEF5)),
+          ),
         ),
       ),
       builder: (context, child) =>
@@ -398,6 +422,312 @@ void burst(BuildContext context, String emoji) {
   overlay.insert(entry);
 }
 
+
+class AudioWaveData {
+  const AudioWaveData({required this.peaks, required this.duration});
+  final List<double> peaks;
+  final Duration duration;
+}
+
+class AudioWaveformProgress extends StatefulWidget {
+  const AudioWaveformProgress({
+    super.key,
+    required this.data,
+    required this.active,
+    required this.position,
+    required this.duration,
+    required this.fallbackSeconds,
+    required this.playedColor,
+    required this.unplayedColor,
+    required this.timeColor,
+    required this.onSeek,
+    required this.playbackRate,
+    required this.showRate,
+    required this.onRateTap,
+    this.label,
+    this.labelIcon,
+  });
+
+  final AudioWaveData? data;
+  final bool active;
+  final ValueListenable<Duration> position;
+  final ValueListenable<Duration> duration;
+  final int fallbackSeconds;
+  final Color playedColor;
+  final Color unplayedColor;
+  final Color timeColor;
+  final ValueChanged<Duration> onSeek;
+  final double playbackRate;
+  final bool showRate;
+  final VoidCallback onRateTap;
+  final String? label;
+  final IconData? labelIcon;
+
+  @override
+  State<AudioWaveformProgress> createState() => _AudioWaveformProgressState();
+}
+
+class _AudioWaveformProgressState extends State<AudioWaveformProgress> {
+  double? dragProgress;
+
+  static String formatTime(Duration value) {
+    final seconds = value.inSeconds;
+    return '${(seconds ~/ 60).toString().padLeft(2, '0')}:'
+        '${(seconds % 60).toString().padLeft(2, '0')}';
+  }
+
+  void updateDrag(double dx, double width) {
+    if (width <= 0) return;
+    setState(() => dragProgress = (dx / width).clamp(0.0, 1.0).toDouble());
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return ValueListenableBuilder<Duration>(
+      valueListenable: widget.duration,
+      builder: (context, liveDuration, _) {
+        return ValueListenableBuilder<Duration>(
+          valueListenable: widget.position,
+          builder: (context, livePosition, _) {
+            final total = widget.active && liveDuration > Duration.zero
+                ? liveDuration
+                : (widget.data?.duration ??
+                    Duration(seconds: widget.fallbackSeconds));
+            final current = widget.active ? livePosition : Duration.zero;
+            final fraction = total > Duration.zero
+                ? (current.inMilliseconds / total.inMilliseconds)
+                    .clamp(0.0, 1.0)
+                    .toDouble()
+                : 0.0;
+            final shownProgress = dragProgress ?? fraction;
+            final shownPosition = dragProgress == null || total <= Duration.zero
+                ? current
+                : Duration(
+                    milliseconds: (total.inMilliseconds * dragProgress!).round(),
+                  );
+
+            return Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (widget.label != null)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 3),
+                    child: Row(
+                      children: [
+                        if (widget.labelIcon != null) ...[
+                          Icon(
+                            widget.labelIcon,
+                            size: 12,
+                            color: widget.timeColor,
+                          ),
+                          const SizedBox(width: 4),
+                        ],
+                        Flexible(
+                          child: Text(
+                            widget.label!,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 10.5,
+                              fontWeight: FontWeight.w700,
+                              color: widget.timeColor,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                LayoutBuilder(
+                  builder: (context, constraints) {
+                    final width = constraints.maxWidth;
+                    return GestureDetector(
+                      behavior: HitTestBehavior.opaque,
+                      onTapUp: (details) {
+                        if (total <= Duration.zero || width <= 0) return;
+                        final p = (details.localPosition.dx / width)
+                            .clamp(0.0, 1.0)
+                            .toDouble();
+                        widget.onSeek(Duration(
+                          milliseconds: (total.inMilliseconds * p).round(),
+                        ));
+                      },
+                      onHorizontalDragStart: (details) =>
+                          updateDrag(details.localPosition.dx, width),
+                      onHorizontalDragUpdate: (details) =>
+                          updateDrag(details.localPosition.dx, width),
+                      onHorizontalDragEnd: (_) {
+                        final p = dragProgress;
+                        if (p != null && total > Duration.zero) {
+                          widget.onSeek(Duration(
+                            milliseconds: (total.inMilliseconds * p).round(),
+                          ));
+                        }
+                        setState(() => dragProgress = null);
+                      },
+                      child: SizedBox(
+                        height: 32,
+                        width: double.infinity,
+                        child: CustomPaint(
+                          painter: _AudioWaveformPainter(
+                            peaks: widget.data?.peaks ?? const <double>[],
+                            progress: shownProgress,
+                            playedColor: widget.playedColor,
+                            unplayedColor: widget.unplayedColor,
+                          ),
+                        ),
+                      ),
+                    );
+                  },
+                ),
+                const SizedBox(height: 3),
+                Row(
+                  textDirection: TextDirection.ltr,
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Text(
+                      formatTime(shownPosition),
+                      style: TextStyle(
+                        fontSize: 9.5,
+                        color: widget.timeColor,
+                        fontFeatures: const [ui.FontFeature.tabularFigures()],
+                      ),
+                    ),
+                    if (widget.showRate)
+                      InkWell(
+                        onTap: widget.onRateTap,
+                        borderRadius: BorderRadius.circular(8),
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                          decoration: BoxDecoration(
+                            color: widget.playedColor.withAlpha(28),
+                            borderRadius: BorderRadius.circular(8),
+                          ),
+                          child: Text(
+                            '${widget.playbackRate == widget.playbackRate.roundToDouble() ? widget.playbackRate.toStringAsFixed(0) : widget.playbackRate.toString()}×',
+                            style: TextStyle(
+                              fontSize: 9.5,
+                              fontWeight: FontWeight.w800,
+                              color: widget.playedColor,
+                            ),
+                          ),
+                        ),
+                      ),
+                    Text(
+                      formatTime(total),
+                      style: TextStyle(
+                        fontSize: 9.5,
+                        color: widget.timeColor,
+                        fontFeatures: const [ui.FontFeature.tabularFigures()],
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            );
+          },
+        );
+      },
+    );
+  }
+}
+
+class _AudioWaveformPainter extends CustomPainter {
+  const _AudioWaveformPainter({
+    required this.peaks,
+    required this.progress,
+    required this.playedColor,
+    required this.unplayedColor,
+  });
+  final List<double> peaks;
+  final double progress;
+  final Color playedColor;
+  final Color unplayedColor;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final center = size.height / 2;
+    if (peaks.isEmpty) {
+      final paint = Paint()
+        ..color = unplayedColor.withAlpha(130)
+        ..strokeWidth = 2
+        ..strokeCap = StrokeCap.round;
+      canvas.drawLine(Offset(0, center), Offset(size.width, center), paint);
+      return;
+    }
+
+    final count = math.min(peaks.length, math.max(18, (size.width / 3.1).floor())).toInt();
+    final slot = size.width / count;
+    final barWidth = math.min(3.2, math.max(1.7, slot * 0.52)).toDouble();
+    final playedUntil = size.width * progress.clamp(0.0, 1.0).toDouble();
+
+    for (var i = 0; i < count; i++) {
+      final peakIndex = math.min(
+        peaks.length - 1,
+        (i * peaks.length / count).floor(),
+      ).toInt();
+      final amplitude = peaks[peakIndex].clamp(0.0, 1.0).toDouble();
+      final height = 4.0 + amplitude * 22.0;
+      final left = (i * slot + (slot - barWidth) / 2).toDouble();
+      final paint = Paint()
+        ..color = (left + barWidth / 2) <= playedUntil ? playedColor : unplayedColor;
+      canvas.drawRRect(
+        RRect.fromRectAndRadius(
+          Rect.fromLTWH(left, center - height / 2, barWidth, height),
+          Radius.circular(barWidth / 2),
+        ),
+        paint,
+      );
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _AudioWaveformPainter oldDelegate) =>
+      oldDelegate.peaks != peaks ||
+      oldDelegate.progress != progress ||
+      oldDelegate.playedColor != playedColor ||
+      oldDelegate.unplayedColor != unplayedColor;
+}
+
+class AudioCoverPulse extends StatelessWidget {
+  const AudioCoverPulse({
+    super.key,
+    required this.child,
+  });
+
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      width: 52,
+      height: 52,
+      padding: const EdgeInsets.all(1.5),
+      decoration: BoxDecoration(
+        shape: BoxShape.circle,
+        color: Colors.white,
+        border: Border.all(
+          color: const Color(0x66313D47),
+          width: 1,
+        ),
+        boxShadow: const [
+          BoxShadow(
+            color: Color(0x12313D47),
+            blurRadius: 5,
+            offset: Offset(0, 1),
+          ),
+        ],
+      ),
+      child: ClipOval(
+        child: SizedBox(
+          width: 47,
+          height: 47,
+          child: Center(child: child),
+        ),
+      ),
+    );
+  }
+}
+
 class ProfilePage extends StatefulWidget {
   const ProfilePage({super.key});
 
@@ -411,6 +741,90 @@ class _ProfilePageState extends State<ProfilePage> {
 
   late final mine = db.collection('users').doc(user.uid);
   late final profile = mine.snapshots();
+
+  Future<void> changeUsername() async {
+    final input = TextEditingController(
+      text: (await mine.get()).data()?['username'] as String? ?? '',
+    );
+    final value = await showDialog<String>(
+      context: context,
+      builder: (dialog) => AlertDialog(
+        title: const Text('اسم المستخدم'),
+        content: TextField(
+          controller: input,
+          autofocus: true,
+          maxLength: 20,
+          textDirection: TextDirection.ltr,
+          decoration: const InputDecoration(
+            prefixText: '@',
+            helperText: '3–20 حرفاً: إنجليزي أو أرقام أو . أو _',
+          ),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(dialog), child: const Text('إلغاء')),
+          FilledButton(
+            onPressed: () => Navigator.pop(dialog, input.text.trim()),
+            child: const Text('حفظ'),
+          ),
+        ],
+      ),
+    );
+    if (value == null) {
+      input.dispose();
+      return;
+    }
+    final username = value.toLowerCase();
+    input.dispose();
+    if (!validUsername(username)) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('اسم المستخدم غير صالح. استخدم 3–20 حرفاً إنجليزياً أو أرقاماً أو . أو _')),
+        );
+      }
+      return;
+    }
+    try {
+      await db.runTransaction((transaction) async {
+        final current = await transaction.get(mine);
+        final old = current.data()?['username'] as String?;
+        final newRef = db.collection('usernames').doc(username);
+        final claim = await transaction.get(newRef);
+        if (claim.exists && claim.data()?['uid'] != user.uid) {
+          throw StateError('username-taken');
+        }
+        DocumentSnapshot<Map<String, dynamic>>? oldClaim;
+        DocumentReference<Map<String, dynamic>>? oldRef;
+        if (old != null && old != username) {
+          oldRef = db.collection('usernames').doc(old);
+          oldClaim = await transaction.get(oldRef);
+        }
+        if (oldRef != null && oldClaim?.data()?['uid'] == user.uid) {
+          transaction.delete(oldRef);
+        }
+        if (old != username) {
+          transaction.set(newRef, {'uid': user.uid});
+          transaction.set(mine, {'username': username}, SetOptions(merge: true));
+        }
+      });
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('تم حفظ اسم المستخدم ✅')),
+        );
+      }
+    } on StateError catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('اسم المستخدم مستخدم بالفعل، جرّب اسماً آخر')),
+        );
+      }
+    } on FirebaseException catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('ما زبط: ${e.code}')),
+        );
+      }
+    }
+  }
 
   Future<void> changeName(Map<String, dynamic> data) async {
     final messenger = ScaffoldMessenger.of(context);
@@ -542,6 +956,13 @@ class _ProfilePageState extends State<ProfilePage> {
                     Text('${data!['bio']}',
                         textAlign: TextAlign.center,
                         style: const TextStyle(fontSize: 16, color: grey)),
+                  if ('${data?['username'] ?? ''}'.isNotEmpty)
+                    Text('@${data!['username']}', style: const TextStyle(color: grey)),
+                  TextButton.icon(
+                    onPressed: data == null ? null : changeUsername,
+                    icon: const Icon(Icons.alternate_email, size: 18),
+                    label: const Text('اسم المستخدم'),
+                  ),
                   TextButton.icon(
                     onPressed: data == null ? null : () => changeBio('${data['bio'] ?? ''}'),
                     icon: const Icon(Icons.short_text, size: 18),
@@ -609,26 +1030,64 @@ class Header extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return AnnotatedRegion<SystemUiOverlayStyle>(
-      value: SystemUiOverlayStyle.light,
+      value: SystemUiOverlayStyle.dark,
       child: Container(
-        decoration: const BoxDecoration(
-          gradient: LinearGradient(
-              colors: [navy2, navy], begin: Alignment.topCenter, end: Alignment.bottomCenter),
-          borderRadius: BorderRadius.vertical(bottom: Radius.circular(22)),
+        decoration: BoxDecoration(
+          gradient: const LinearGradient(
+            colors: [
+              Color(0xFFEAF4FF),
+              Color(0xFFF7FAFF),
+              Color(0xFFFFF7ED),
+            ],
+            begin: Alignment.centerRight,
+            end: Alignment.bottomLeft,
+          ),
+          border: const Border(bottom: BorderSide(color: Color(0xFFE2EAF3))),
+          borderRadius: const BorderRadius.vertical(bottom: Radius.circular(18)),
+          boxShadow: const [
+            BoxShadow(
+              color: Color(0x0C25496B),
+              blurRadius: 12,
+              offset: Offset(0, 3),
+            ),
+          ],
         ),
-        padding: EdgeInsets.fromLTRB(14, MediaQuery.of(context).padding.top + 10, 10, 10),
+        padding: EdgeInsets.fromLTRB(16, MediaQuery.of(context).padding.top + 8, 12, 10),
         child: Row(
           children: [
-            ClipRRect(
-              borderRadius: BorderRadius.circular(12),
-              child: Image.asset('icon.png', width: 46, height: 46),
+            Container(
+              width: 48,
+              height: 48,
+              padding: const EdgeInsets.all(3),
+              decoration: BoxDecoration(
+                gradient: const LinearGradient(
+                  colors: [Color(0xFF2589E8), Color(0xFF7CC4FF), Color(0xFFFFC46B)],
+                  begin: Alignment.topRight,
+                  end: Alignment.bottomLeft,
+                ),
+                borderRadius: BorderRadius.circular(15),
+                boxShadow: const [
+                  BoxShadow(color: Color(0x202589E8), blurRadius: 8, offset: Offset(0, 2)),
+                ],
+              ),
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(12),
+                child: Image.asset('icon.png', fit: BoxFit.cover),
+              ),
             ),
-            const SizedBox(width: 10),
+            const SizedBox(width: 11),
             Expanded(
-              child: Text(title,
-                  maxLines: 2,
-                  style: const TextStyle(
-                      fontSize: 22, fontWeight: FontWeight.w800, color: Colors.white)),
+              child: Text(
+                title,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                  fontSize: 21,
+                  fontWeight: FontWeight.w800,
+                  letterSpacing: -0.2,
+                  color: navy,
+                ),
+              ),
             ),
             if (action != null) action!,
           ],
@@ -649,6 +1108,11 @@ String searchKey(String text) => text
     .replaceAll(RegExp('[أإآ]'), 'ا')
     .replaceAll('ة', 'ه')
     .replaceAll('ى', 'ي');
+
+/// Public identifier. Phone numbers are never stored in the public users document.
+bool validUsername(String text) =>
+    RegExp(r'^[a-z][a-z0-9_.]{2,19}$').hasMatch(text);
+
 
 const serverUrl =
     'https://script.google.com/macros/s/AKfycbxnkJ9BSTg0XjMIwL9wXuxqbYIHzy5g1thZQrFmo4tZ8gAu6ww9XNyXYcxZaxqK4tPf/exec';
@@ -1025,11 +1489,26 @@ class _ActiveState extends State<Active> {
   }
 }
 
-String lastSeen(DateTime at) {
-  final now = DateTime.now();
-  final clock = '${at.hour}:${at.minute.toString().padLeft(2, '0')}';
-  final today = at.year == now.year && at.month == now.month && at.day == now.day;
-  return today ? 'آخر ظهور $clock' : 'آخر ظهور ${at.day}/${at.month} - $clock';
+String formatClock(DateTime at) {
+  final hour = at.hour % 12 == 0 ? 12 : at.hour % 12;
+  final minute = at.minute.toString().padLeft(2, '0');
+  final period = at.hour < 12 ? 'ص' : 'م';
+  return '$hour:$minute $period';
+}
+
+String activitySince(DateTime at) {
+  final difference = DateTime.now().difference(at);
+  final minutes = math.max(0, difference.inMinutes);
+  if (minutes < 1) return 'آخر نشاط منذ لحظات';
+  if (minutes == 1) return 'آخر نشاط منذ دقيقة';
+  if (minutes < 60) return 'آخر نشاط منذ $minutes دقائق';
+  final hours = difference.inHours;
+  if (hours == 1) return 'آخر نشاط منذ ساعة';
+  if (hours < 24) return 'آخر نشاط منذ $hours ساعات';
+  final days = difference.inDays;
+  if (days == 1) return 'آخر نشاط منذ يوم';
+  if (days < 7) return 'آخر نشاط منذ $days أيام';
+  return 'آخر نشاط بتاريخ ${at.day}/${at.month}';
 }
 
 Widget dotted(Widget picture, bool online) => Stack(
@@ -1104,6 +1583,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   int index = 0;
   final seen = <String, int>{};
   final photos = <String, StreamSubscription<DocumentSnapshot<Map<String, dynamic>>>>{};
+  final delivering = <String>{};
+  final again = <String>{};
   bool first = true;
   late final StreamSubscription<QuerySnapshot<Map<String, dynamic>>> alerts;
 
@@ -1162,21 +1643,33 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   }
 
   Future<void> markDelivered(String me, String other) async {
+    // A message that lands while we are busy gets another round, not skipped.
+    if (!delivering.add(other)) {
+      again.add(other);
+      return;
+    }
     try {
       final ids = [me, other]..sort();
+      // Only what is still undelivered, not the last 30 with their photos and audio.
       final snap = await db
           .collection('chats')
           .doc(ids.join('_'))
           .collection('messages')
-          .orderBy('at', descending: true)
-          .limit(30)
+          .where('from', isEqualTo: other)
+          .where('got', isEqualTo: false)
+          .limit(100)
           .get();
+      final batch = db.batch();
       for (final m in snap.docs) {
-        if (m.data()['from'] == other && m.data()['got'] != true) {
-          await m.reference.update({'got': true});
-        }
+        if (m.data()['deleted'] != true) batch.update(m.reference, {'got': true});
       }
-    } catch (_) {}
+      await batch.commit();
+    } catch (error) {
+      debugPrint('Could not batch delivered receipts: $error');
+    } finally {
+      delivering.remove(other);
+    }
+    if (again.remove(other)) unawaited(markDelivered(me, other));
   }
 
   Future<void> savePhoto(DocumentSnapshot<Map<String, dynamic>> user) async {
@@ -1207,11 +1700,11 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         selectedIndex: index,
         onDestinationSelected: (i) => setState(() => index = i),
         destinations: [
-          NavigationDestination(icon: tile('chat', 38), label: 'الدردشة'),
-          NavigationDestination(icon: tile('status', 38), label: 'الحالات'),
-          NavigationDestination(icon: tile('market', 38), label: 'السوق'),
-          NavigationDestination(icon: tile('reels', 38), label: 'ريلز'),
-          NavigationDestination(icon: tile('gear', 38), label: 'الإعدادات'),
+          NavigationDestination(icon: tile('chat', 24, grey), selectedIcon: tile('chat', 24, blue), label: 'الدردشة'),
+          NavigationDestination(icon: tile('status', 24, grey), selectedIcon: tile('status', 24, blue), label: 'الحالات'),
+          NavigationDestination(icon: tile('market', 24, grey), selectedIcon: tile('market', 24, blue), label: 'السوق'),
+          NavigationDestination(icon: tile('reels', 24, grey), selectedIcon: tile('reels', 24, blue), label: 'ريلز'),
+          NavigationDestination(icon: tile('gear', 24, grey), selectedIcon: tile('gear', 24, blue), label: 'الإعدادات'),
         ],
       ),
     );
@@ -1266,36 +1759,58 @@ class Video {
   final Uint8List? thumb;
 }
 
-// Shrinks a video on the phone before it is sent. A longer one is trimmed first.
-// Returns null if the person backs out of trimming.
+// Shrinks a video on the phone before it is sent.
+// Longer videos open a trim screen where both the start and end can be adjusted.
+// The selected part can never exceed the requested limit.
+class VideoSegment {
+  const VideoSegment(this.startMs, this.endMs);
+  final int startMs;
+  final int endMs;
+}
+
 Future<Video?> prepareVideo(BuildContext context, String path, int seconds) async {
   var info = await native.invokeMapMethod<String, dynamic>('info', {'path': path, 'at': 0});
   final length = (info?['ms'] as int?) ?? 0;
-  int? start;
-  // Phones often record a fraction over the limit.
-  if (length > seconds * 1000 + 1500) {
+  int? trimStart;
+  int? trimEnd;
+
+  if (length > seconds * 1000) {
     if (!context.mounted) return null;
-    start = await Navigator.push<int>(
-        context, MaterialPageRoute(builder: (_) => TrimPage(File(path), seconds)));
-    if (start == null) return null;
-    info = await native.invokeMapMethod<String, dynamic>('info', {'path': path, 'at': start});
+    final segment = await Navigator.push<VideoSegment>(
+      context,
+      MaterialPageRoute(builder: (_) => TrimPage(File(path), seconds)),
+    );
+    if (segment == null) return null;
+    trimStart = segment.startMs;
+    trimEnd = segment.endMs;
+    if (trimEnd <= trimStart || trimEnd - trimStart > seconds * 1000) {
+      throw 'اختَر جزءًا لا يتجاوز ' + seconds.toString() + ' ثانية.';
+    }
+    info = await native.invokeMapMethod<String, dynamic>(
+      'info',
+      {'path': path, 'at': trimStart},
+    );
   }
+
   final dir = await getTemporaryDirectory();
-  var ready = '${dir.path}/small_${DateTime.now().millisecondsSinceEpoch}.mp4';
+  var ready = dir.path + '/small_' + DateTime.now().millisecondsSinceEpoch.toString() + '.mp4';
   try {
     await native.invokeMethod('compress', {
       'input': path,
       'output': ready,
-      if (start != null) 'start': start,
-      if (start != null) 'end': start + seconds * 1000,
+      if (trimStart != null) 'start': trimStart,
+      if (trimEnd != null) 'end': trimEnd,
     });
-    // A clip that was already small can come out bigger.
-    if (start == null && await File(ready).length() > await File(path).length()) ready = path;
+    if (trimStart == null && await File(ready).length() > await File(path).length()) {
+      ready = path;
+    }
   } catch (_) {
-    if (start != null) throw 'ما قدرت أقص هالفيديو، جرّب غيره 😕';
+    if (trimStart != null) throw 'ما قدرت أقص هالفيديو، جرّب غيره 😕';
     ready = path;
   }
-  if (await File(ready).length() > maxVideo) throw 'الفيديو تقيل كتير، قصّره شوي ✂️';
+  if (await File(ready).length() > maxVideo) {
+    throw 'الفيديو تقيل كتير، قصّره شوي ✂️';
+  }
   return Video(await File(ready).readAsBytes(), info?['thumb'] as Uint8List?);
 }
 
@@ -1310,15 +1825,17 @@ class TrimPage extends StatefulWidget {
 
 class _TrimPageState extends State<TrimPage> {
   late final VideoPlayerController video = VideoPlayerController.file(widget.file);
-  double start = 0;
+  double totalMs = 1;
+  double startMs = 0;
+  double endMs = 1;
 
-  int get window => widget.seconds * 1000;
+  double get maxWindowMs => widget.seconds * 1000.0;
 
-  // Keeps playing inside the chosen part only.
   void loop() {
+    if (!video.value.isInitialized || !video.value.isPlaying) return;
     final at = video.value.position.inMilliseconds;
-    if (video.value.isPlaying && at > start + window) {
-      video.seekTo(Duration(milliseconds: start.round()));
+    if (at >= endMs.round()) {
+      unawaited(video.seekTo(Duration(milliseconds: startMs.round())));
     }
   }
 
@@ -1328,8 +1845,13 @@ class _TrimPageState extends State<TrimPage> {
     video.addListener(loop);
     video.initialize().then((_) {
       if (!mounted) return;
-      setState(() {});
-      video.setLooping(true);
+      final duration = video.value.duration.inMilliseconds.toDouble();
+      setState(() {
+        totalMs = math.max(1.0, duration);
+        startMs = 0;
+        endMs = math.min(totalMs, maxWindowMs);
+      });
+      video.setLooping(false);
       video.play();
     }).catchError((_) {});
   }
@@ -1342,21 +1864,66 @@ class _TrimPageState extends State<TrimPage> {
   }
 
   String clock(num ms) {
-    final total = ms ~/ 1000;
-    return '${total ~/ 60}:${(total % 60).toString().padLeft(2, '0')}';
+    final total = (ms / 1000).floor();
+    final minutes = total ~/ 60;
+    final seconds = total % 60;
+    final tenths = ((ms % 1000) / 100).floor();
+    return minutes.toString().padLeft(2, '0') + ':' +
+        seconds.toString().padLeft(2, '0') + '.' + tenths.toString();
+  }
+
+  void changeRange(RangeValues values) {
+    final oldStart = startMs;
+    final oldEnd = endMs;
+    var nextStart = values.start;
+    var nextEnd = values.end;
+
+    if (nextEnd - nextStart > maxWindowMs) {
+      final startMoved = (nextStart - oldStart).abs() > (nextEnd - oldEnd).abs();
+      if (startMoved) {
+        nextStart = nextEnd - maxWindowMs;
+      } else {
+        nextEnd = nextStart + maxWindowMs;
+      }
+    }
+
+    if (nextEnd - nextStart < 1000) {
+      if ((nextStart - oldStart).abs() > (nextEnd - oldEnd).abs()) {
+        nextStart = nextEnd - 1000;
+      } else {
+        nextEnd = nextStart + 1000;
+      }
+    }
+
+    nextStart = nextStart.clamp(0.0, math.max(0.0, totalMs - 1000.0)).toDouble();
+    nextEnd = nextEnd.clamp(nextStart + 1000.0, totalMs).toDouble();
+    if (nextEnd - nextStart > maxWindowMs) {
+      nextStart = nextEnd - maxWindowMs;
+    }
+
+    setState(() {
+      startMs = nextStart;
+      endMs = nextEnd;
+    });
+    unawaited(video.seekTo(Duration(milliseconds: startMs.round())));
+    if (!video.value.isPlaying) unawaited(video.play());
   }
 
   @override
   Widget build(BuildContext context) {
     final ready = video.value.isInitialized;
-    final most =
-        ready ? math.max(0, video.value.duration.inMilliseconds - window).toDouble() : 0.0;
+    final boundedStart = startMs.clamp(0.0, totalMs).toDouble();
+    final boundedEnd = endMs.clamp(boundedStart + 1.0, totalMs).toDouble();
+    final selectedMs = boundedEnd - boundedStart;
+    final divisions = math.max(1, (totalMs / 250).round());
+
     return Scaffold(
       backgroundColor: Colors.black,
       appBar: AppBar(
         backgroundColor: Colors.black,
         foregroundColor: Colors.white,
-        title: Text('قص ${widget.seconds} ثانية ✂️'),
+        title: Text('تحديد المقطع • اختر البداية والنهاية (حد أقصى ' +
+            widget.seconds.toString() + ' ثانية)'),
       ),
       body: SafeArea(
         child: Column(
@@ -1364,33 +1931,72 @@ class _TrimPageState extends State<TrimPage> {
             Expanded(
               child: Center(
                 child: ready
-                    ? AspectRatio(
-                        aspectRatio: video.value.aspectRatio, child: VideoPlayer(video))
+                    ? AspectRatio(aspectRatio: video.value.aspectRatio, child: VideoPlayer(video))
                     : const CircularProgressIndicator(color: Colors.white),
               ),
             ),
-            Text('من ${clock(start)} إلى ${clock(start + window)}',
-                style: const TextStyle(color: Colors.white, fontSize: 18)),
-            // Time runs left to right.
-            Directionality(
-              textDirection: TextDirection.ltr,
-              child: Slider(
-                value: math.min(start, most),
-                max: math.max(most, 1.0),
-                onChanged: ready
-                    ? (v) {
-                        setState(() => start = math.min(v, most));
-                        video.seekTo(Duration(milliseconds: start.round()));
-                      }
-                    : null,
+            if (ready)
+              IconButton(
+                tooltip: video.value.isPlaying ? 'إيقاف المعاينة' : 'تشغيل المعاينة',
+                onPressed: () async {
+                  if (video.value.isPlaying) {
+                    await video.pause();
+                  } else {
+                    await video.play();
+                  }
+                  if (mounted) setState(() {});
+                },
+                iconSize: 34,
+                color: Colors.white,
+                icon: Icon(video.value.isPlaying ? Icons.pause_circle : Icons.play_circle),
+              ),
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 8),
+              child: Column(
+                children: [
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      Text('البداية: ' + clock(boundedStart),
+                          style: const TextStyle(color: Colors.white, fontSize: 14)),
+                      Text('النهاية: ' + clock(boundedEnd),
+                          style: const TextStyle(color: Colors.white, fontSize: 14)),
+                    ],
+                  ),
+                  const SizedBox(height: 5),
+                  Text(
+                    'المدة المختارة: ' + (selectedMs / 1000).toStringAsFixed(1) + ' ثانية',
+                    style: const TextStyle(color: Colors.white70, fontSize: 13),
+                  ),
+                  Directionality(
+                    textDirection: TextDirection.ltr,
+                    child: RangeSlider(
+                      values: RangeValues(boundedStart, boundedEnd),
+                      min: 0,
+                      max: math.max(totalMs, 2.0),
+                      divisions: divisions,
+                      labels: RangeLabels(clock(boundedStart), clock(boundedEnd)),
+                      activeColor: blue,
+                      inactiveColor: Colors.white30,
+                      onChanged: ready ? changeRange : null,
+                    ),
+                  ),
+                  const Text('حرّك المؤشرين لاختيار بداية ونهاية المقطع.',
+                      style: TextStyle(color: Colors.white70, fontSize: 12)),
+                ],
               ),
             ),
             Padding(
               padding: const EdgeInsets.all(16),
               child: FilledButton.icon(
-                onPressed: ready ? () => Navigator.pop(context, start.round()) : null,
+                onPressed: ready && selectedMs <= maxWindowMs
+                    ? () => Navigator.pop(
+                          context,
+                          VideoSegment(boundedStart.round(), boundedEnd.round()),
+                        )
+                    : null,
                 icon: const Icon(Icons.content_cut),
-                label: const Text('قص وكمّل'),
+                label: const Text('قصّ الجزء المحدد'),
               ),
             ),
           ],
@@ -1513,6 +2119,51 @@ Timestamp dayAgo() => Timestamp.fromDate(DateTime.now().subtract(const Duration(
 
 typedef Statuses = List<QueryDocumentSnapshot<Map<String, dynamic>>>;
 
+
+void showStatusPersonOptions(
+  BuildContext context,
+  Contact contact,
+  String uid, {
+  required VoidCallback viewStatus,
+}) {
+  showModalBottomSheet<void>(
+    context: context,
+    backgroundColor: Colors.white,
+    shape: const RoundedRectangleBorder(
+      borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
+    ),
+    builder: (sheet) => SafeArea(
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: 10),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ListTile(
+              leading: const Icon(Icons.circle_outlined, color: blue),
+              title: const Text('مشاهدة الحالة'),
+              onTap: () {
+                Navigator.pop(sheet);
+                viewStatus();
+              },
+            ),
+            ListTile(
+              leading: const Icon(Icons.person_outline, color: blue),
+              title: const Text('مشاهدة الملف الشخصي'),
+              onTap: () {
+                Navigator.pop(sheet);
+                Navigator.push(
+                  context,
+                  MaterialPageRoute(builder: (_) => PersonPage(contact, uid)),
+                );
+              },
+            ),
+          ],
+        ),
+      ),
+    ),
+  );
+}
+
 // One arc for every status, with a small gap between them.
 class RingPainter extends CustomPainter {
   RingPainter(this.count);
@@ -1520,17 +2171,19 @@ class RingPainter extends CustomPainter {
 
   @override
   void paint(Canvas canvas, Size size) {
+    final radius = math.min(size.width, size.height) / 2 - 1.2;
+    final box = Rect.fromCircle(center: size.center(Offset.zero), radius: radius);
     final pen = Paint()
       ..style = PaintingStyle.stroke
-      ..strokeWidth = 3
-      ..color = count == 0 ? surface : orange;
-    final box = (Offset.zero & size).deflate(1.5);
+      ..strokeWidth = 2.3
+      ..strokeCap = StrokeCap.round
+      ..color = count == 0 ? const Color(0xFFE7EDF3) : const Color(0xFF59A5D6);
     if (count <= 1) {
       canvas.drawOval(box, pen);
       return;
     }
     final step = 2 * math.pi / count;
-    final gap = math.min(0.16, step * 0.3);
+    final gap = math.min(0.24, step * 0.43);
     for (var i = 0; i < count; i++) {
       canvas.drawArc(box, -math.pi / 2 + i * step + gap / 2, step - gap, false, pen);
     }
@@ -1637,12 +2290,23 @@ class _StatusStripState extends State<StatusStrip> {
       {Widget? trailing}) {
     return ListTile(
       onTap: onTap,
-      leading: CustomPaint(
-        painter: RingPainter(count),
-        child: Padding(
-          padding: const EdgeInsets.all(5),
-          child: Avatar(Contact(label.isEmpty ? '؟' : label, '', '', 0, blue, false, uid: uid),
-              radius: 24),
+      leading: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: uid == me
+            ? onTap
+            : () => showStatusPersonOptions(
+                  context,
+                  Contact(label.isEmpty ? '؟' : label, '', '', 0, blue, false, uid: uid),
+                  uid,
+                  viewStatus: onTap,
+                ),
+        child: CustomPaint(
+          painter: RingPainter(count),
+          child: Padding(
+            padding: const EdgeInsets.all(5),
+            child: Avatar(Contact(label.isEmpty ? '؟' : label, '', '', 0, blue, false, uid: uid),
+                radius: 24),
+          ),
         ),
       ),
       title: Text(label, style: const TextStyle(fontWeight: FontWeight.w600)),
@@ -2176,7 +2840,7 @@ class _StatusViewerState extends State<StatusViewer> with SingleTickerProviderSt
 
   String clockTime(Timestamp? at) {
     final t = at?.toDate();
-    return t == null ? '' : '${t.hour}:${t.minute.toString().padLeft(2, '0')}';
+    return t == null ? '' : formatClock(t);
   }
 
   @override
@@ -2326,29 +2990,50 @@ class _StatusViewerState extends State<StatusViewer> with SingleTickerProviderSt
 // A button picture from the app identity.
 final _tiles = <String, Uint8List>{};
 
-Widget tile(String name, [double size = 36]) => Image.memory(
-    _tiles.putIfAbsent(name, () => base64Decode(tileData[name]!)),
-    width: size,
-    height: size,
-    gaplessPlayback: true,
-    filterQuality: FilterQuality.medium);
+IconData tileIcon(String name) => switch (name) {
+      'reels' => Icons.play_circle_outline,
+      'chat' => Icons.chat_bubble_outline,
+      'phone' => Icons.call_outlined,
+      'videocam' => Icons.videocam_outlined,
+      'mic' => Icons.mic_none,
+      'send' => Icons.send_outlined,
+      'sticker' => Icons.emoji_emotions_outlined,
+      'gif' => Icons.movie_outlined,
+      'share' => Icons.share_outlined,
+      'camera' => Icons.photo_camera_outlined,
+      'clip' => Icons.attach_file,
+      'bell' => Icons.notifications_none,
+      'profile' => Icons.person_outline,
+      'search' => Icons.search,
+      'gear' => Icons.settings_outlined,
+      'gift' => Icons.card_giftcard,
+      'heart' => Icons.favorite_border,
+      'sounds' => Icons.music_note_outlined,
+      'dj' => Icons.album_rounded,
+      'gallery' => Icons.photo_library_outlined,
+      'video_gallery' => Icons.video_library_outlined,
+      'reaction' => Icons.add_reaction_outlined,
+      'market' => Icons.storefront_outlined,
+      'status' => Icons.circle_outlined,
+      'plus' => Icons.add_circle_outline,
+      _ => Icons.circle_outlined,
+    };
+
+Widget tile(String name, [double size = 36, Color color = navy]) =>
+    Icon(tileIcon(name), size: size, color: color);
 
 Widget tileButton(String name, String label, VoidCallback onTap,
         [double size = 36, Color? caption]) =>
     Tooltip(
       message: label,
-      child: InkWell(
-        onTap: onTap,
-        borderRadius: BorderRadius.circular(size / 4),
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 3, vertical: 1),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              tile(name, size),
-              if (caption != null)
-                Text(label, style: TextStyle(fontSize: 10, height: 1.3, color: caption)),
-            ],
+      child: Material(
+        color: Colors.transparent,
+        child: InkWell(
+          onTap: onTap,
+          borderRadius: BorderRadius.circular(12),
+          child: Padding(
+            padding: const EdgeInsets.all(7),
+            child: tile(name, size, caption == Colors.white ? navy : blue),
           ),
         ),
       ),
@@ -2358,26 +3043,36 @@ Widget tileButton(String name, String label, VoidCallback onTap,
 void choose(BuildContext context, List<(String, String, VoidCallback)> items) {
   showModalBottomSheet<void>(
     context: context,
-    backgroundColor: navy,
+    backgroundColor: Colors.white,
+    shape: const RoundedRectangleBorder(
+      borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
+    ),
     builder: (sheet) => SafeArea(
       child: Padding(
-        padding: const EdgeInsets.symmetric(vertical: 20),
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 20),
         child: Row(
           mainAxisAlignment: MainAxisAlignment.spaceEvenly,
           children: [
             for (final (icon, label, action) in items)
-              InkWell(
-                onTap: () {
-                  Navigator.pop(sheet);
-                  action();
-                },
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    tile(icon, 72),
-                    const SizedBox(height: 8),
-                    Text(label, style: const TextStyle(color: Colors.white, fontSize: 15)),
-                  ],
+              Expanded(
+                child: InkWell(
+                  borderRadius: BorderRadius.circular(14),
+                  onTap: () {
+                    Navigator.pop(sheet);
+                    action();
+                  },
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 4),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        tile(icon, 34, blue),
+                        const SizedBox(height: 8),
+                        Text(label, textAlign: TextAlign.center,
+                            style: const TextStyle(color: navy, fontSize: 13)),
+                      ],
+                    ),
+                  ),
                 ),
               ),
           ],
@@ -2396,14 +3091,19 @@ Future<void> sendTo(String other, String summary, Map<String, dynamic> content) 
   final me = FirebaseAuth.instance.currentUser!.uid;
   final ids = [me, other]..sort();
   final now = FieldValue.serverTimestamp();
-  final last = {'last': summary, 'lastFrom': me, 'lastAt': now};
+  final messageRef =
+      db.collection('chats').doc(ids.join('_')).collection('messages').doc();
+  final last = {
+    'last': summary,
+    'lastFrom': me,
+    'lastAt': now,
+  };
   final batch = db.batch();
-  batch.set(db.collection('chats').doc(ids.join('_')).collection('messages').doc(),
-      {...content, 'from': me, 'at': now});
+  batch.set(messageRef, {...content, 'from': me, 'at': now, 'got': false});
   batch.update(friendDoc(me, other), last);
   batch.update(friendDoc(other, me), {...last, 'unread': FieldValue.increment(1)});
   await batch.commit();
-  unawaited(server('notify', {'to': other}));
+  unawaited(server('notify', {'to': other, 'messageId': messageRef.id}));
 }
 
 class StatusPage extends StatefulWidget {
@@ -2473,31 +3173,140 @@ class PersonPage extends StatelessWidget {
   final Contact contact;
   final String uid;
 
+  Future<void> message(BuildContext context, Map<String, dynamic>? data) async {
+    final me = FirebaseAuth.instance.currentUser!.uid;
+    try {
+      final relation = await friendDoc(me, uid).get();
+      if (relation.data()?['status'] != 'friend') {
+        if (context.mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('للمراسلة، أرسل طلب صداقة أولاً من البحث 🤝')),
+          );
+        }
+        return;
+      }
+      if (!context.mounted) return;
+      final name = '${data?['name'] ?? contact.name}';
+      Navigator.push(
+        context,
+        MaterialPageRoute(
+          builder: (_) => ChatRoom(
+            contact: Contact(name.isEmpty ? '؟' : name, '', '', 0, blue, false, uid: uid),
+            uid: uid,
+          ),
+        ),
+      );
+    } on FirebaseException catch (e) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('ما زبط فتح المحادثة: ${e.code}')),
+        );
+      }
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(title: const Text('الملف الشخصي')),
-      body: ListView(
-        padding: const EdgeInsets.all(24),
-        children: [
-          Center(child: Avatar(contact, radius: 90)),
-          const SizedBox(height: 16),
-          StreamBuilder<DocumentSnapshot<Map<String, dynamic>>>(
-            stream: db.collection('users').doc(uid).snapshots(),
-            builder: (context, snap) {
-              final data = snap.data?.data();
-              return Column(
-                children: [
-                  Text('${data?['name'] ?? contact.name}',
-                      style: const TextStyle(fontSize: 26, fontWeight: FontWeight.bold)),
-                  Text('${data?['bio'] ?? ''}',
+      body: StreamBuilder<DocumentSnapshot<Map<String, dynamic>>>(
+        stream: db.collection('users').doc(uid).snapshots(),
+        builder: (context, snap) {
+          final data = snap.data?.data();
+          final name = '${data?['name'] ?? contact.name}';
+          final bio = '${data?['bio'] ?? ''}';
+          final username = '${data?['username'] ?? ''}';
+          return ListView(
+            padding: const EdgeInsets.all(20),
+            children: [
+              Container(
+                padding: const EdgeInsets.fromLTRB(20, 26, 20, 22),
+                decoration: BoxDecoration(
+                  gradient: const LinearGradient(
+                    colors: [Color(0xFFEAF4FF), Colors.white, Color(0xFFFFF8EF)],
+                    begin: Alignment.topRight,
+                    end: Alignment.bottomLeft,
+                  ),
+                  borderRadius: BorderRadius.circular(26),
+                  border: Border.all(color: const Color(0xFFE3ECF5)),
+                ),
+                child: Column(
+                  children: [
+                    ClipOval(child: Avatar(contact, radius: 58)),
+                    const SizedBox(height: 15),
+                    Text(
+                      name,
                       textAlign: TextAlign.center,
-                      style: const TextStyle(fontSize: 16, color: grey)),
+                      style: const TextStyle(
+                        fontSize: 25,
+                        fontWeight: FontWeight.w800,
+                        color: navy,
+                      ),
+                    ),
+                    if (username.isNotEmpty)
+                      Padding(
+                        padding: const EdgeInsets.only(top: 4),
+                        child: Text('@$username', style: const TextStyle(color: grey)),
+                      ),
+                    if (bio.isNotEmpty)
+                      Padding(
+                        padding: const EdgeInsets.only(top: 10),
+                        child: Text(
+                          bio,
+                          textAlign: TextAlign.center,
+                          style: const TextStyle(fontSize: 15, color: grey, height: 1.4),
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 22),
+              const Text(
+                'تواصل معه',
+                textAlign: TextAlign.center,
+                style: TextStyle(fontSize: 17, fontWeight: FontWeight.w700, color: navy),
+              ),
+              const SizedBox(height: 12),
+              FilledButton.icon(
+                onPressed: () => message(context, data),
+                icon: const Icon(Icons.chat_bubble_outline),
+                label: const Text('مراسلة'),
+                style: FilledButton.styleFrom(
+                  minimumSize: const Size.fromHeight(48),
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(15)),
+                ),
+              ),
+              const SizedBox(height: 10),
+              Row(
+                children: [
+                  Expanded(
+                    child: OutlinedButton.icon(
+                      onPressed: () => soon(context, 'المكالمات الصوتية قيد التطوير'),
+                      icon: const Icon(Icons.call_outlined),
+                      label: const Text('مكالمة صوتية'),
+                      style: OutlinedButton.styleFrom(
+                        minimumSize: const Size.fromHeight(46),
+                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: OutlinedButton.icon(
+                      onPressed: () => soon(context, 'مكالمات الفيديو قيد التطوير'),
+                      icon: const Icon(Icons.videocam_outlined),
+                      label: const Text('مكالمة فيديو'),
+                      style: OutlinedButton.styleFrom(
+                        minimumSize: const Size.fromHeight(46),
+                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+                      ),
+                    ),
+                  ),
                 ],
-              );
-            },
-          ),
-        ],
+              ),
+            ],
+          );
+        },
       ),
     );
   }
@@ -2512,7 +3321,30 @@ class ChatsPage extends StatefulWidget {
 
 class _ChatsPageState extends State<ChatsPage> {
   final me = FirebaseAuth.instance.currentUser!.uid;
-  late final friends = db.collection('users').doc(me).collection('friends').snapshots();
+  late final friends = db
+      .collection('users')
+      .doc(me)
+      .collection('friends')
+      .snapshots(includeMetadataChanges: true);
+  final Map<String, Stream<QuerySnapshot<Map<String, dynamic>>>> _statusFeeds = {};
+
+  Stream<QuerySnapshot<Map<String, dynamic>>> statusFeed(String uid) =>
+      _statusFeeds.putIfAbsent(
+        uid,
+        () => db
+            .collection('users')
+            .doc(uid)
+            .collection('status')
+            .where('at', isGreaterThan: dayAgo())
+            .limit(12)
+            .snapshots(),
+      );
+
+  @override
+  void dispose() {
+    _statusFeeds.clear();
+    super.dispose();
+  }
 
   void show(String text) {
     if (!mounted) return;
@@ -2581,15 +3413,16 @@ class _ChatsPageState extends State<ChatsPage> {
               GestureDetector(
                 onTap: () => Navigator.push(
                     context, MaterialPageRoute(builder: (_) => const ProfilePage())),
-                child: Container(
-                  padding: const EdgeInsets.all(5),
-                  decoration: BoxDecoration(
-                      color: lightNavy, borderRadius: BorderRadius.circular(22)),
-                  child: Avatar(
+                child: ClipOval(
+                  child: SizedBox(
+                    width: 56,
+                    height: 56,
+                    child: Avatar(
                       Contact(FirebaseAuth.instance.currentUser!.email!.toUpperCase(), '', '', 0,
-                          blue, false,
-                          uid: me),
-                      radius: 27),
+                          blue, false, uid: me),
+                      radius: 28,
+                    ),
+                  ),
                 ),
               ),
             ],
@@ -2602,12 +3435,24 @@ class _ChatsPageState extends State<ChatsPage> {
             borderRadius: BorderRadius.circular(30),
             child: Container(
               padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 11),
-              decoration: BoxDecoration(color: surface, borderRadius: BorderRadius.circular(30)),
+              decoration: BoxDecoration(
+                gradient: const LinearGradient(
+                  colors: [Colors.white, Color(0xFFEFF6FF)],
+                  begin: Alignment.centerRight,
+                  end: Alignment.centerLeft,
+                ),
+                borderRadius: BorderRadius.circular(18),
+                border: Border.all(color: const Color(0xFFDDEAF7)),
+                boxShadow: const [
+                  BoxShadow(color: Color(0x0A24496B), blurRadius: 8, offset: Offset(0, 2)),
+                ],
+              ),
               child: const Row(
                 children: [
-                  Icon(Icons.search, color: grey),
+                  Icon(Icons.search_rounded, color: blue),
                   SizedBox(width: 10),
-                  Text('بحث', style: TextStyle(color: grey, fontSize: 16)),
+                  Text('ابحث عن أصدقاء ومحادثات',
+                      style: TextStyle(color: grey, fontSize: 14, fontWeight: FontWeight.w500)),
                 ],
               ),
             ),
@@ -2648,15 +3493,33 @@ class _ChatsPageState extends State<ChatsPage> {
   }
 
   Widget person(String uid, Map<String, dynamic> data) {
-    const palette = [Color(0xFF26A69A), Color(0xFFEC407A), Color(0xFF42A5F5), Color(0xFFFFA726)];
+    const palette = [
+      Color(0xFF26A69A),
+      Color(0xFFEC407A),
+      Color(0xFF42A5F5),
+      Color(0xFFFFA726),
+    ];
     final name = '${data['name']}';
-    final c = Contact(name.isEmpty ? '؟' : name, '', '', 0,
-        palette[uid.codeUnitAt(0) % palette.length], false,
-        uid: uid);
+    final c = Contact(
+      name.isEmpty ? '؟' : name,
+      '',
+      '',
+      0,
+      palette[uid.codeUnitAt(0) % palette.length],
+      false,
+      uid: uid,
+    );
     final status = data['status'];
     final unread = (data['unread'] as num?)?.toInt() ?? 0;
 
-    String subtitle = '${data['last'] ?? 'يلا احكيله الو 👋'}';
+    final lastText = data['last'];
+    final isDeletedPreview = lastText == 'تم حذف رسالة';
+    final senderPrefix = isDeletedPreview || data['lastFrom'] == null
+        ? ''
+        : (data['lastFrom'] == me ? 'أنت: ' : name + ': ');
+    String subtitle = lastText == null || '$lastText'.isEmpty
+        ? 'يلا احكيله الو 👋'
+        : senderPrefix + '$lastText';
     if (status == 'sent') subtitle = 'مستنيين حضرته يوافق ⏳';
     if (status == 'incoming') subtitle = 'بده يصير صاحبك 🤝';
     if (status == 'blocked') subtitle = 'محظور 🚫 (كبّس لتفك الحظر)';
@@ -2667,57 +3530,193 @@ class _ChatsPageState extends State<ChatsPage> {
         mainAxisSize: MainAxisSize.min,
         children: [
           IconButton(
-              onPressed: () => answer(uid, true),
-              icon: const Icon(Icons.check_circle, color: Colors.greenAccent)),
+            tooltip: 'قبول الطلب',
+            onPressed: () => answer(uid, true),
+            icon: const Icon(Icons.check_circle_outline, color: Color(0xFF2EAD69)),
+          ),
           IconButton(
-              onPressed: () => answer(uid, false),
-              icon: const Icon(Icons.cancel, color: Colors.red)),
+            tooltip: 'رفض الطلب',
+            onPressed: () => answer(uid, false),
+            icon: const Icon(Icons.cancel_outlined, color: Color(0xFFD9534F)),
+          ),
         ],
       );
-    } else if (unread > 0) {
-      trailing = CircleAvatar(
-        radius: 12,
-        backgroundColor: orange,
-        child: Text('$unread', style: const TextStyle(fontSize: 12, color: Colors.white)),
-      );
+    } else if (status == 'friend') {
+      final lastAt = (data['lastAt'] as Timestamp?)?.toDate();
+      if (lastAt != null || unread > 0) {
+        trailing = Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          crossAxisAlignment: CrossAxisAlignment.end,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (lastAt != null)
+              Text(formatClock(lastAt), style: const TextStyle(fontSize: 11, color: grey)),
+            if (unread > 0)
+              Padding(
+                padding: const EdgeInsets.only(top: 4),
+                child: CircleAvatar(
+                  radius: 11,
+                  backgroundColor: blue,
+                  child: Text(
+                    '$unread',
+                    style: const TextStyle(fontSize: 11, color: Colors.white),
+                  ),
+                ),
+              ),
+          ],
+        );
+      }
     }
 
-    return ListTile(
-        contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 4),
-        leading: status == 'friend'
-            ? Active(uid,
-                builder: (context, online, _) => dotted(Avatar(c, radius: 28), online))
-            : Avatar(c, radius: 28),
-        title: Text(c.name,
-            style: TextStyle(
-                fontSize: 17, fontWeight: unread > 0 ? FontWeight.w900 : FontWeight.w500)),
-        subtitle: Text(
-          subtitle,
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-          style: TextStyle(
-            fontWeight: unread > 0 ? FontWeight.w900 : FontWeight.normal,
-            color: unread > 0 ? ink : grey,
+    return StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
+      stream: status == 'friend' ? statusFeed(uid) : null,
+      builder: (context, statusSnapshot) {
+        final cutoff = DateTime.now().subtract(const Duration(hours: 24));
+        final recentItems = (statusSnapshot.data?.docs ?? []).where((doc) {
+          final at = doc.data()['at'] as Timestamp?;
+          return at != null && at.toDate().isAfter(cutoff);
+        }).toList()
+          ..sort((a, b) =>
+              ((a.data()['at'] as Timestamp?)?.millisecondsSinceEpoch ?? 0)
+                  .compareTo((b.data()['at'] as Timestamp?)?.millisecondsSinceEpoch ?? 0));
+        final recentStatuses = recentItems.length;
+        final hasStatus = status == 'friend' && recentStatuses > 0;
+
+        return Container(
+          margin: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+          decoration: BoxDecoration(
+            color: unread > 0 ? const Color(0xFFFAFCFF) : Colors.white,
+            borderRadius: BorderRadius.circular(18),
+            border: Border.all(
+              color: unread > 0 ? const Color(0xFFD7E9FB) : const Color(0xFFE5EDF5),
+            ),
+            boxShadow: const [
+              BoxShadow(
+                color: Color(0x0A20384D),
+                blurRadius: 10,
+                offset: Offset(0, 3),
+              ),
+            ],
           ),
-        ),
-        trailing: trailing,
-        onLongPress: status == 'friend' ? () => deleteChat(uid, c.name) : null,
-        onTap: status == 'friend'
-            ? () => Navigator.push(
-                  context,
-                  MaterialPageRoute(
-                    builder: (_) => ChatRoom(
-                      contact: c,
-                      uid: uid,
-                      cleared: data.containsKey('cleared')
-                          ? (data['cleared'] as Timestamp?) ?? Timestamp.now()
-                          : null,
+          child: ListTile(
+            contentPadding: const EdgeInsets.symmetric(horizontal: 13, vertical: 6),
+            minVerticalPadding: 9,
+            leading: GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTap: () {
+                if (hasStatus) {
+                  showStatusPersonOptions(
+                    context,
+                    c,
+                    uid,
+                    viewStatus: () => Navigator.push(
+                      context,
+                      MaterialPageRoute(
+                        builder: (_) => StatusViewer(
+                          name: c.name,
+                          items: recentItems,
+                          mine: false,
+                        ),
+                      ),
+                    ),
+                  );
+                } else {
+                  Navigator.push(
+                    context,
+                    MaterialPageRoute(builder: (_) => PersonPage(c, uid)),
+                  );
+                }
+              },
+              child: status == 'friend'
+                  ? Active(
+                      uid,
+                      builder: (context, online, _) {
+                        final picture = dotted(Avatar(c, radius: 25), online);
+                        return hasStatus
+                            ? CustomPaint(
+                                painter: RingPainter(recentStatuses),
+                                child: Padding(
+                                  padding: const EdgeInsets.all(4),
+                                  child: picture,
+                                ),
+                              )
+                            : picture;
+                      },
+                    )
+                  : Avatar(c, radius: 27),
+            ),
+            title: Text(
+              c.name,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontSize: 16,
+                fontWeight: unread > 0 ? FontWeight.w800 : FontWeight.w600,
+                color: navy,
+              ),
+            ),
+            subtitle: Padding(
+              padding: const EdgeInsets.only(top: 3),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    subtitle,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: unread > 0 ? FontWeight.w700 : FontWeight.normal,
+                      color: unread > 0 ? ink : grey,
                     ),
                   ),
-                )
-            : status == 'blocked'
-                ? () => unblock(uid, c.name)
-                : null,
+                  if (hasStatus)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 4),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          const Icon(Icons.circle, size: 7, color: grey),
+                          const SizedBox(width: 5),
+                          Text(
+                            recentStatuses > 1
+                                ? 'حالة جديدة · $recentStatuses'
+                                : 'حالة جديدة',
+                            style: const TextStyle(
+                              fontSize: 11,
+                              height: 1.1,
+                              color: grey,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                ],
+              ),
+            ),
+            trailing: trailing,
+            onLongPress: status == 'friend' ? () => deleteChat(uid, c.name) : null,
+            onTap: status == 'friend'
+                ? () => Navigator.push(
+                      context,
+                      MaterialPageRoute(
+                        builder: (_) => ChatRoom(
+                          contact: c,
+                          uid: uid,
+                          cleared: data.containsKey('cleared')
+                              ? (data['cleared'] as Timestamp?) ?? Timestamp.now()
+                              : null,
+                        ),
+                      ),
+                    )
+                : status == 'blocked'
+                    ? () => unblock(uid, c.name)
+                    : null,
+          ),
+        );
+      },
     );
   }
 
@@ -2751,11 +3750,13 @@ class SearchPage extends StatefulWidget {
 
 class _SearchPageState extends State<SearchPage> {
   final me = FirebaseAuth.instance.currentUser!.uid;
+  final query = TextEditingController();
   List<MapEntry<String, String>> results = [];
   final bios = <String, String>{};
-  String message = 'اكتب اسم صاحبك أو إيميله 🔎';
+  String message = 'ابحث باسم المستخدم أو الاسم أو الإيميل 🔎';
   Timer? wait;
   int latest = 0;
+  String mode = 'username';
 
   void show(String text) {
     if (!mounted) return;
@@ -2767,16 +3768,45 @@ class _SearchPageState extends State<SearchPage> {
     wait = Timer(const Duration(milliseconds: 400), () => search(text));
   }
 
+  void changeMode(String value) {
+    setState(() {
+      mode = value;
+      results = [];
+      bios.clear();
+      message = value == 'phone'
+          ? 'البحث برقم الهاتف سيتاح بعد إعداد التحقق والحماية 🔒'
+          : 'اكتب للبحث 🔎';
+    });
+    if (value != 'phone' && query.text.trim().isNotEmpty) search(query.text);
+  }
+
   Future<void> search(String text) async {
     final turn = ++latest;
-    final key = searchKey(text);
+    final raw = text.trim();
+    final key = searchKey(raw);
     var found = <MapEntry<String, String>>[];
     var note = 'دوّرنا تحت الكنباية وما لقينا حدا 🛋️';
     try {
-      if (key.isEmpty) {
-        note = 'اكتب اسم صاحبك أو إيميله 🔎';
-      } else if (key.contains('@')) {
-        final email = text.trim().toLowerCase();
+      if (raw.isEmpty) {
+        note = 'اكتب للبحث 🔎';
+      } else if (mode == 'phone') {
+        note = 'البحث برقم الهاتف يحتاج تأكيد SMS وفهرساً خاصاً لا يكشف أرقام المستخدمين. سنفعّله بعد إعداد خدمة التحقق 🔒';
+      } else if (mode == 'username') {
+        final username = raw.startsWith('@') ? raw.substring(1).toLowerCase() : raw.toLowerCase();
+        if (validUsername(username)) {
+          final claim = (await db.collection('usernames').doc(username).get()).data();
+          final uid = claim?['uid'] as String?;
+          if (uid != null) {
+            final userDoc = await db.collection('users').doc(uid).get();
+            if (userDoc.exists) {
+              final data = userDoc.data() ?? {};
+              found = [MapEntry(uid, '${data['name'] ?? username}')];
+              bios[uid] = '${data['bio'] ?? ''}';
+            }
+          }
+        }
+      } else if (mode == 'email' || key.contains('@')) {
+        final email = raw.toLowerCase();
         if (!email.contains('/')) {
           final d = (await db.collection('emails').doc(email).get()).data();
           if (d != null) found = [MapEntry('${d['uid']}', '${d['name']}')];
@@ -2825,6 +3855,7 @@ class _SearchPageState extends State<SearchPage> {
   @override
   void dispose() {
     wait?.cancel();
+    query.dispose();
     super.dispose();
   }
 
@@ -2833,36 +3864,88 @@ class _SearchPageState extends State<SearchPage> {
     return Scaffold(
       appBar: AppBar(
         title: TextField(
+          controller: query,
           autofocus: true,
           onChanged: typed,
-          style: const TextStyle(color: Colors.white),
-          cursorColor: Colors.white,
-          decoration: const InputDecoration(
-              hintText: 'بحث',
-              hintStyle: TextStyle(color: Colors.white70),
-              border: InputBorder.none),
+          style: const TextStyle(color: navy),
+          cursorColor: blue,
+          textDirection: mode == 'phone' ? TextDirection.ltr : TextDirection.rtl,
+          keyboardType: mode == 'phone' ? TextInputType.phone : TextInputType.text,
+          decoration: InputDecoration(
+            hintText: mode == 'username'
+                ? 'اسم المستخدم مثل walak_123'
+                : mode == 'phone'
+                    ? 'رقم الهاتف'
+                    : mode == 'email'
+                        ? 'البريد الإلكتروني'
+                        : 'الاسم',
+            hintStyle: const TextStyle(color: grey),
+            border: InputBorder.none,
+          ),
         ),
       ),
-      body: results.isEmpty
-          ? Center(child: Text(message, style: const TextStyle(color: grey)))
-          : ListView(
+      body: Column(
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(12, 12, 12, 4),
+            child: Wrap(
+              spacing: 8,
               children: [
-                for (final r in results)
-                  ListTile(
-                    leading: Avatar(
-                        Contact(r.value.isEmpty ? '؟' : r.value, '', '', 0, blue, false, uid: r.key),
-                        radius: 24),
-                    title: Text(r.value),
-                    subtitle: (bios[r.key] ?? '').isEmpty
-                        ? null
-                        : Text(bios[r.key]!, maxLines: 1, overflow: TextOverflow.ellipsis),
-                    trailing: FilledButton(
-                      onPressed: () => add(r.key, r.value),
-                      child: const Text('إضافة'),
-                    ),
-                  ),
+                ChoiceChip(
+                  label: const Text('اسم المستخدم'),
+                  selected: mode == 'username',
+                  onSelected: (_) => changeMode('username'),
+                ),
+                ChoiceChip(
+                  label: const Text('الاسم'),
+                  selected: mode == 'name',
+                  onSelected: (_) => changeMode('name'),
+                ),
+                ChoiceChip(
+                  label: const Text('الإيميل'),
+                  selected: mode == 'email',
+                  onSelected: (_) => changeMode('email'),
+                ),
+                ChoiceChip(
+                  label: const Text('رقم الهاتف'),
+                  selected: mode == 'phone',
+                  onSelected: (_) => changeMode('phone'),
+                ),
               ],
             ),
+          ),
+          Expanded(
+            child: results.isEmpty
+                ? Center(
+                    child: Padding(
+                      padding: const EdgeInsets.all(24),
+                      child: Text(message, textAlign: TextAlign.center,
+                          style: const TextStyle(color: grey)),
+                    ),
+                  )
+                : ListView(
+                    children: [
+                      for (final r in results)
+                        ListTile(
+                          leading: Avatar(
+                              Contact(r.value.isEmpty ? '؟' : r.value, '', '', 0, blue, false,
+                                  uid: r.key),
+                              radius: 24),
+                          title: Text(r.value),
+                          subtitle: (bios[r.key] ?? '').isEmpty
+                              ? null
+                              : Text(bios[r.key]!,
+                                  maxLines: 1, overflow: TextOverflow.ellipsis),
+                          trailing: FilledButton(
+                            onPressed: () => add(r.key, r.value),
+                            child: const Text('إضافة'),
+                          ),
+                        ),
+                    ],
+                  ),
+          ),
+        ],
+      ),
     );
   }
 }
@@ -3387,6 +4470,15 @@ class ChatRoom extends StatefulWidget {
 class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
   static const emojis = ['👍', '❤️', '😂', '😘'];
   final input = TextEditingController();
+  final inputFocus = FocusNode();
+  bool composerPanelOpen = false;
+  bool showingStickerGrid = false;
+  bool onlyFavoriteStickers = false;
+  int selectedEmojiCategory = 0;
+  final Map<String, int> emojiUsage = {};
+  final Map<String, int> stickerUsage = {};
+  final Set<String> favoriteStickerKeys = {};
+  File? composerPrefsFile;
   final me = FirebaseAuth.instance.currentUser!.uid;
   final recorder = AudioRecorder();
   final player = AudioPlayer();
@@ -3395,7 +4487,20 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
   late final Stream<QuerySnapshot<Map<String, dynamic>>> stream;
   late final StreamSubscription<DocumentSnapshot<Map<String, dynamic>>> reading;
   late final StreamSubscription<void> finished;
+  late final StreamSubscription<PlayerState> playbackStateChange;
+  late final StreamSubscription<Duration> positionChanged;
+  late final StreamSubscription<Duration> durationChanged;
   late final StreamSubscription<QuerySnapshot<Map<String, dynamic>>> reacting;
+  final playbackPosition = ValueNotifier<Duration>(Duration.zero);
+  final playbackDuration = ValueNotifier<Duration>(Duration.zero);
+  String? activePlaybackId;
+  double playbackRate = 1.0;
+  final Map<String, Future<AudioWaveData?>> waveformCache = {};
+  final Set<String> hiddenMessageIds = {};
+  final Set<String> optimisticDeletedMessageIds = {};
+  final Set<String> locallyDeletedMessageIds = {};
+  bool hiddenMessagesReady = false;
+  File? hiddenMessagesFile;
   Map<String, String?>? theirs;
   Map<String, dynamic>? replying;
   Timer? clock;
@@ -3411,8 +4516,12 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
     super.initState();
     ChatRoom.open = widget.uid;
     WidgetsBinding.instance.addObserver(this);
+    inputFocus.addListener(handleInputFocus);
+    unawaited(loadComposerPreferences());
     final ids = [me, widget.uid]..sort();
-    messages = db.collection('chats').doc(ids.join('_')).collection('messages');
+    final chatId = ids.join('_');
+    messages = db.collection('chats').doc(chatId).collection('messages');
+    unawaited(loadHiddenMessages(chatId));
     stream = messages
         .orderBy('at', descending: true)
         .limit(100)
@@ -3422,12 +4531,31 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
       if (((d.data()?['unread'] as num?) ?? 0) > 0) mine.update({'unread': 0});
     });
     reacting = messages.orderBy('at', descending: true).limit(100).snapshots().listen((snap) {
+      var deletionChanged = false;
+      var locallyStoredNewDeletion = false;
+      for (final d in snap.docs) {
+        if (d.data()['deleted'] == true) {
+          deletionChanged = optimisticDeletedMessageIds.add(d.id) || deletionChanged;
+          locallyStoredNewDeletion =
+              locallyDeletedMessageIds.add(d.id) || locallyStoredNewDeletion;
+        }
+      }
+      if (locallyStoredNewDeletion && hiddenMessagesFile != null) {
+        unawaited(saveHiddenMessages());
+      }
       final now = <String, String?>{
         for (final d in snap.docs)
           d.id: (d.data()['reactions'] as Map?)?[widget.uid] as String?
       };
       latestDocs = snap.docs;
-      markRead();
+      // A removed voice note stops talking.
+      if (activePlaybackId != null &&
+          optimisticDeletedMessageIds.contains(activePlaybackId)) {
+        activePlaybackId = null;
+        unawaited(player.stop());
+      }
+      if (deletionChanged && mounted) setState(() {});
+      unawaited(markRead());
       final before = theirs;
       theirs = now;
       if (before == null || !mounted) return;
@@ -3441,28 +4569,150 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
       }
     }, onError: (_) {});
     finished = player.onPlayerComplete.listen((_) {
+      activePlaybackId = null;
       if (mounted) setState(() => playing = null);
+    });
+    playbackStateChange = player.onPlayerStateChanged.listen((state) {
+      if (!mounted) return;
+      if (state == PlayerState.playing) {
+        final id = activePlaybackId;
+        if (id != null && playing != id) setState(() => playing = id);
+      } else if (state == PlayerState.stopped ||
+          state == PlayerState.paused ||
+          state == PlayerState.completed) {
+        if (playing != null) setState(() => playing = null);
+      }
+    });
+    positionChanged = player.onPositionChanged.listen((position) {
+      playbackPosition.value = position;
+    });
+    durationChanged = player.onDurationChanged.listen((duration) {
+      playbackDuration.value = duration;
     });
   }
 
   List<QueryDocumentSnapshot<Map<String, dynamic>>> latestDocs = [];
   final marked = <String>{};
+  final gifFiles = <String, Future<File>>{};
 
-  // Only while the chat is really on screen.
-  void markRead() {
+  Future<void> loadHiddenMessages(String chatId) async {
+    try {
+      final directory = await getApplicationSupportDirectory();
+      hiddenMessagesFile = File(
+        '${directory.path}/hidden_messages_${me}_${chatId}.json',
+      );
+      if (await hiddenMessagesFile!.exists()) {
+        final decoded = jsonDecode(await hiddenMessagesFile!.readAsString());
+        if (decoded is List) {
+          // Backward compatibility with the previous hidden-only storage format.
+          hiddenMessageIds
+            ..clear()
+            ..addAll(decoded.whereType<String>());
+        } else if (decoded is Map) {
+          final hidden = decoded['hidden'];
+          if (hidden is List) {
+            hiddenMessageIds
+              ..clear()
+              ..addAll(hidden.whereType<String>());
+          }
+          final deleted = decoded['deleted'];
+          if (deleted is List) {
+            locallyDeletedMessageIds
+              ..clear()
+              ..addAll(deleted.whereType<String>());
+            optimisticDeletedMessageIds.addAll(locallyDeletedMessageIds);
+          }
+        }
+      }
+      try {
+        final nativeDeleted = await native.invokeListMethod<String>(
+          'getDeletedMessageIds',
+          {'sender': widget.uid},
+        );
+        if (nativeDeleted != null) {
+          locallyDeletedMessageIds.addAll(nativeDeleted);
+          optimisticDeletedMessageIds.addAll(nativeDeleted);
+        }
+      } catch (error) {
+        debugPrint('Could not load native deleted-message journal: $error');
+      }
+    } catch (error) {
+      debugPrint('Could not load locally hidden messages: $error');
+    } finally {
+      if (hiddenMessagesFile != null && locallyDeletedMessageIds.isNotEmpty) {
+        unawaited(saveHiddenMessages());
+      }
+      if (mounted) setState(() => hiddenMessagesReady = true);
+    }
+  }
+
+  Future<void> saveHiddenMessages() async {
+    final file = hiddenMessagesFile;
+    if (file == null) throw StateError('Hidden message storage is not ready');
+    await file.writeAsString(
+      jsonEncode({
+        'hidden': hiddenMessageIds.toList(),
+        'deleted': locallyDeletedMessageIds.toList(),
+      }),
+      flush: true,
+    );
+  }
+
+  Future<void> deleteForMe(String id) async {
+    final wasLatest = latestDocs.isNotEmpty && latestDocs.first.id == id;
+    setState(() => hiddenMessageIds.add(id));
+    try {
+      await saveHiddenMessages();
+    } catch (error) {
+      if (mounted) setState(() => hiddenMessageIds.remove(id));
+      return show('ما قدرت أحذفها من جهازك: $error');
+    }
+    if (wasLatest) {
+      try {
+        await friendDoc(me, widget.uid).update({
+          'last': '🚫 حذفت رسالة',
+          'lastFrom': FieldValue.delete(),
+        });
+      } catch (_) {}
+    }
+  }
+
+  // Only while the chat is really on screen. Update receipts together so
+  // they do not appear one-by-one when several messages arrive at once.
+  Future<void> markRead() async {
     final state = WidgetsBinding.instance.lifecycleState;
     if (!mounted || (state != null && state != AppLifecycleState.resumed)) return;
-    for (final d in latestDocs) {
-      if (d.data()['from'] == widget.uid && d.data()['read'] != true && marked.add(d.id)) {
-        d.reference.update({'read': true, 'got': true}).catchError((_) {
+
+    final pending = latestDocs
+        .where((d) =>
+            d.data()['from'] == widget.uid &&
+            d.data()['read'] != true &&
+            d.data()['deleted'] != true &&
+            !marked.contains(d.id))
+        .toList();
+    if (pending.isEmpty) return;
+    marked.addAll(pending.map((d) => d.id));
+
+    final batch = db.batch();
+    for (final d in pending) {
+      batch.update(d.reference, {'read': true, 'got': true});
+    }
+    try {
+      await batch.commit();
+    } catch (_) {
+      // One message removed meanwhile must not lose the marks of the others.
+      for (final d in pending) {
+        unawaited(d.reference.update({'read': true, 'got': true}).catchError((Object _) {
           marked.remove(d.id);
-        });
+        }));
       }
     }
   }
 
   @override
-  void didChangeAppLifecycleState(AppLifecycleState state) => markRead();
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) unawaited(markRead());
+  }
 
   @override
   void dispose() {
@@ -3471,9 +4721,16 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
     clock?.cancel();
     reading.cancel();
     finished.cancel();
+    playbackStateChange.cancel();
+    positionChanged.cancel();
+    durationChanged.cancel();
+    playbackPosition.dispose();
+    playbackDuration.dispose();
     reacting.cancel();
     recorder.dispose();
     player.dispose();
+    inputFocus.removeListener(handleInputFocus);
+    inputFocus.dispose();
     input.dispose();
     query.dispose();
     super.dispose();
@@ -3538,12 +4795,15 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
   }
 
   String preview(Map<String, dynamic> m) {
-    if (m['audio'] != null) return '🎤 رسالة صوتية';
+    if (m['deleted'] == true) return 'تمت إزالة الرسالة';
+    if (m['audioKind'] == 'clip' || m['clip'] != null) return 'مقطع صوتي';
+    if (m['audio'] != null) return 'رسالة صوتية';
+    if (m['sticker'] == 'custom_gif') return '🎞️ ملصق متحرك';
     if (m['sticker'] != null) return '🤪 ملصق';
+    if (m['kind'] == 'gif') return '🎞️ ملصق GIF';
     if (m['kind'] == 'video') return '🎬 فيديو';
     if (m['file'] != null) return '📎 ${m['name']}';
     if (m['image'] != null) return '📷 صورة';
-    if (m['clip'] != null) return '🗣️ 😜';
     return '${m['text']}';
   }
 
@@ -3581,28 +4841,190 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
     return Text(face(clip), style: TextStyle(fontSize: size * 0.75));
   }
 
-  Future<void> playBytes(String id, List<int> bytes, String ext) async {
+  Future<AudioWaveData?> waveformForMessage(
+      String id, Map<String, dynamic> message) {
+    return waveformCache.putIfAbsent(id, () => extractAudioWaveform(id, message));
+  }
+
+  Future<AudioWaveData?> extractAudioWaveform(
+      String id, Map<String, dynamic> message) async {
     try {
-      await player.stop();
-      if (playing == id) {
-        setState(() => playing = null);
+      final clip = message['clip'] as String?;
+      final blob = message['audio'] as Blob?;
+      late Uint8List bytes;
+      late String extension;
+
+      if (blob != null) {
+        bytes = blob.bytes;
+        extension = '${message['ext'] ?? 'm4a'}';
+      } else if (clip != null && clip.startsWith('clips/')) {
+        final data = await rootBundle.load(clip);
+        bytes = data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes);
+        extension = clip.substring(clip.lastIndexOf('.') + 1);
+      } else if (clip != null) {
+        bytes = Sfx.wav(clip);
+        extension = 'wav';
+      } else {
+        return null;
+      }
+
+      extension = extension.toLowerCase().replaceFirst('.', '');
+      if (extension == 'mpeg') extension = 'mp3';
+      if (!RegExp(r'^[a-z0-9]{2,5}$').hasMatch(extension)) extension = 'm4a';
+
+      final directory = await getTemporaryDirectory();
+      final safeId = id.replaceAll(RegExp(r'[^A-Za-z0-9_-]'), '_');
+      final audioFile = File('${directory.path}/walak_audio_$safeId.$extension');
+      if (!await audioFile.exists() || await audioFile.length() != bytes.length) {
+        await audioFile.writeAsBytes(bytes, flush: true);
+      }
+
+      final waveFile = File('${directory.path}/walak_wave_$safeId.wave');
+      jw.Waveform? waveform;
+      if (await waveFile.exists()) {
+        try {
+          waveform = await jw.JustWaveform.parse(waveFile);
+        } catch (_) {
+          await waveFile.delete();
+        }
+      }
+      if (waveform == null) {
+        await for (final progress in jw.JustWaveform.extract(
+          audioInFile: audioFile,
+          waveOutFile: waveFile,
+          zoom: const jw.WaveformZoom.pixelsPerSecond(36),
+        )) {
+          if (progress.waveform != null) waveform = progress.waveform;
+        }
+      }
+
+      final completedWaveform = waveform;
+      if (completedWaveform == null || completedWaveform.length == 0) return null;
+
+      final divisor = completedWaveform.flags == 0 ? 32768.0 : 128.0;
+      double amplitudeAt(int index) => math.max(
+            completedWaveform.getPixelMin(index).abs(),
+            completedWaveform.getPixelMax(index).abs(),
+          ).toDouble() / divisor;
+
+      var globalPeak = 0.0;
+      for (var i = 0; i < completedWaveform.length; i++) {
+        globalPeak = math.max(globalPeak, amplitudeAt(i)).toDouble();
+      }
+      if (globalPeak <= 0) globalPeak = 1;
+
+      const barCount = 48;
+      final peaks = <double>[];
+      for (var i = 0; i < barCount; i++) {
+        final start = (i * completedWaveform.length / barCount).floor();
+        final end = math.max(
+          start + 1,
+          ((i + 1) * completedWaveform.length / barCount).ceil(),
+        ).clamp(0, completedWaveform.length).toInt();
+        var localPeak = 0.0;
+        for (var j = start; j < end; j++) {
+          localPeak = math.max(localPeak, amplitudeAt(j)).toDouble();
+        }
+        final normalized = (localPeak / globalPeak).clamp(0.0, 1.0).toDouble();
+        peaks.add(math.pow(normalized, 0.72).toDouble().clamp(0.035, 1.0).toDouble());
+      }
+
+      return AudioWaveData(peaks: peaks, duration: completedWaveform.duration);
+    } catch (error) {
+      debugPrint('Audio waveform extraction failed for $id: $error');
+      waveformCache.remove(id);
+      return null;
+    }
+  }
+
+  Future<void> cyclePlaybackRate() async {
+    const rates = <double>[1.0, 1.25, 1.5, 2.0];
+    final currentIndex = rates.indexOf(playbackRate);
+    final nextRate = rates[(currentIndex + 1) % rates.length];
+    if (mounted) setState(() => playbackRate = nextRate);
+    if (activePlaybackId != null) {
+      try {
+        await player.setPlaybackRate(nextRate);
+      } catch (_) {}
+    }
+  }
+
+  Future<void> toggleAudioMessage(String id, Map<String, dynamic> message) async {
+    final clip = message['clip'] as String?;
+    final audio = message['audio'] as Blob?;
+    if (clip == 'custom' && audio != null) {
+      return playBytes(id, audio.bytes, '${message['ext'] ?? 'm4a'}');
+    }
+    if (clip != null) return playClip(id, clip);
+    if (audio != null) return play(id, audio);
+  }
+
+  Future<void> seekAudioMessage(
+      String id, Map<String, dynamic> message, Duration position) async {
+    try {
+      if (activePlaybackId == id) {
+        await player.seek(position);
         return;
       }
+      final clip = message['clip'] as String?;
+      final audio = message['audio'] as Blob?;
+      if (clip == 'custom' && audio != null) {
+        return playBytes(
+          id, audio.bytes, '${message['ext'] ?? 'm4a'}', position: position,
+        );
+      }
+      if (clip != null) return playClip(id, clip, position: position);
+      if (audio != null) return play(id, audio, position: position);
+    } catch (error) {
+      show('ما زبط التقديم للصوت: $error');
+    }
+  }
+
+  Future<void> playBytes(String id, List<int> bytes, String ext,
+      {Duration position = Duration.zero}) async {
+    try {
+      if (activePlaybackId == id && player.state == PlayerState.paused) {
+        await player.resume();
+        await player.setPlaybackRate(playbackRate);
+        if (mounted) setState(() => playing = id);
+        return;
+      }
+      if (playing == id) {
+        await player.pause();
+        if (mounted) setState(() => playing = null);
+        return;
+      }
+      activePlaybackId = null;
+      await player.stop();
+      playbackPosition.value = Duration.zero;
+      playbackDuration.value = Duration.zero;
       final dir = await getTemporaryDirectory();
       final file = File('${dir.path}/play_$id.$ext');
       await file.writeAsBytes(bytes);
-      await player.play(DeviceFileSource(file.path));
-      if (mounted) setState(() => playing = id);
+      if (!mounted) return;
+      activePlaybackId = id;
+      setState(() => playing = id);
+      await player.play(DeviceFileSource(file.path), position: position);
+      await player.setPlaybackRate(playbackRate);
     } catch (e) {
+      activePlaybackId = null;
+      if (mounted) setState(() => playing = null);
       show('ما اشتغل الصوت: $e');
     }
   }
 
-  Future<void> playClip(String id, String clip) async {
-    if (!clip.startsWith('clips/')) return Sfx.play(clip);
+  Future<void> playClip(String id, String clip,
+      {Duration position = Duration.zero}) async {
+    if (!clip.startsWith('clips/')) {
+      return playBytes(id, Sfx.wav(clip), 'wav', position: position);
+    }
     final data = await rootBundle.load(clip);
-    await playBytes(id, data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes),
-        clip.substring(clip.lastIndexOf('.') + 1));
+    await playBytes(
+      id,
+      data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes),
+      clip.substring(clip.lastIndexOf('.') + 1),
+      position: position,
+    );
   }
 
   Future<void> sendPhoto(ImageSource source) async {
@@ -3696,7 +5118,7 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            if (data['audio'] == null)
+            if (data['audio'] == null && data['kind'] != 'gif')
               ListTile(
                 leading: const Icon(Icons.edit, color: blue),
                 title: const Text('تعديل'),
@@ -3723,80 +5145,474 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
 
   Future<void> keep(Map<String, dynamic> m) async {
     try {
-      await myStickers.add(m['clip'] != null
-          ? {
-              'audio': m['audio'],
-              'ext': m['ext'],
-              'title': m['title'],
-              if (m['image'] != null) 'image': m['image'],
-            }
-          : {'data': m['image']});
+      await myStickers.add(m['sticker'] == 'custom_gif'
+          ? {'kind': 'gif', 'data': m['image']}
+          : m['clip'] != null
+              ? {
+                  'audio': m['audio'],
+                  'ext': m['ext'],
+                  'title': m['title'],
+                  if (m['image'] != null) 'image': m['image'],
+                }
+              : {'data': m['image']});
       show('انضاف للمفضلة ⭐');
     } on FirebaseException catch (e) {
       show('ما زبط: ${e.code}');
     }
   }
 
-  void pickSticker() {
-    final all = [...Media.inside('stickers', Media.pictures), ...stickers];
-    final added = myStickers.limit(100).snapshots();
+  Future<void> addGifSticker() async {
+    try {
+      final picked = await openFile(acceptedTypeGroups: [
+        XTypeGroup(label: 'GIF متحرك', extensions: ['gif'], mimeTypes: ['image/gif'])
+      ]);
+      if (picked == null || !mounted) return;
+      final name = picked.name.isEmpty ? 'sticker.gif' : picked.name;
+      if (!name.toLowerCase().endsWith('.gif')) return show('اختار ملف GIF فقط 🎞️');
+      final length = await picked.length();
+      if (length > 700000) return show('حجم الملصق المتحرك يجب أن يكون أقل من 700 كيلوبايت 🐘');
+      final bytes = await picked.readAsBytes();
+      final valid = bytes.length >= 6 &&
+          (String.fromCharCodes(bytes.take(6)) == 'GIF87a' ||
+              String.fromCharCodes(bytes.take(6)) == 'GIF89a');
+      if (!valid) return show('الملف المختار مش GIF صالح 😕');
+      await myStickers.add({
+        'kind': 'gif',
+        'name': name,
+        'data': Blob(bytes),
+        'createdAt': FieldValue.serverTimestamp(),
+      });
+      show('انضاف الملصق المتحرك 🤩');
+    } on FirebaseException catch (e) {
+      show('ما انحفظ الملصق: ${e.code}');
+    } catch (e) {
+      show('ما زبط ملف GIF: $e');
+    }
+  }
+
+  static const emojiCategories = <List<String>>[
+    ['😂','❤️','😍','🥰','😘','😊','🤣','👍','🙏','🔥','😭','😉'],
+    ['😀','😃','😄','😁','😆','😅','😂','🤣','🥲','😊','😇','🙂','🙃','😉','😌','😍','🥰','😘','😋','😛','😜','🤪','😝','🤗','🤭','🤫','🤔','🫡','🤐','😏','😒','🙄','😬','😔','🥺','😴','🤤','😪','😵','🤯','🥳','🤩','😎','🤓','🧐','😕','🙁','😮','😯','😲','😳','😨','😰','😥','😢','😭','😱','😖','😞','😓','😩','😫','🥱','😤','😡','😠','🤬','😈','👿','💀','💩','🤡','👻','👽','🤖','🎃','👍','👎','👌','✌️','🤞','🤟','🤘','🤙','👈','👉','👆','👇','✋','👋','💪','🙏','👏','🙌','🫶','🤝','💅','👀','❤️','🧡','💛','💚','💙','💜','🖤','🤍','🤎','💔','❣️','💕','💞','💓','💗','💖','💘','💝','💟','💋','💯','💢','💥','💫','💦','💨','💤'],
+    ['🐶','🐱','🐭','🐹','🐰','🦊','🐻','🐼','🐨','🐯','🦁','🐮','🐷','🐸','🐵','🙈','🙉','🙊','🐔','🐧','🐦','🐤','🦆','🦅','🦉','🦇','🐺','🐴','🦄','🐝','🐛','🦋','🐌','🐞','🐜','🕷️','🦂','🐢','🐍','🦎','🦖','🐙','🦑','🦐','🦀','🐠','🐟','🐬','🐳','🦈','🐊','🌵','🌲','🌳','🌴','🌱','🌿','☘️','🍀','🪴','🌷','🌹','🌺','🌸','🌼','🌻','🌞','🌝','🌙','⭐','🌟','✨','⚡','🔥','🌈','☀️','🌧️','❄️','🌊'],
+    ['🍏','🍎','🍐','🍊','🍋','🍌','🍉','🍇','🍓','🫐','🍒','🍑','🥭','🍍','🥥','🥝','🍅','🍆','🥑','🥦','🥬','🥒','🌶️','🫑','🌽','🥕','🫒','🧄','🧅','🥔','🍠','🥐','🥯','🍞','🥖','🧀','🥚','🍳','🥞','🧇','🥓','🥩','🍗','🍖','🌭','🍔','🍟','🍕','🥪','🌮','🌯','🥗','🍝','🍜','🍲','🍛','🍣','🍱','🥟','🍤','🍙','🍚','🍧','🍨','🍦','🥧','🧁','🍰','🎂','🍮','🍭','🍬','🍫','🍿','🍩','🍪','🍯','🥛','☕','🫖','🍵','🧃','🥤','🧋','🍺','🍻','🥂','🍷','🥃','🍸','🍹','🧉','🍾'],
+    ['⚽','🏀','🏈','⚾','🥎','🎾','🏐','🏉','🥏','🎱','🏓','🏸','🏒','🏑','🥍','🏏','🥅','⛳','🏹','🎣','🤿','🥊','🥋','🎽','🛹','🛼','⛸️','🥌','🎿','⛷️','🏂','🏋️','🤼','🤸','⛹️','🤺','🤾','🏌️','🏇','🧘','🏄','🏊','🚴','🚵','🧗','🏃','🚶','🕺','💃','👯','🎪','🎭','🎨','🎬','🎤','🎧','🎼','🎹','🥁','🎷','🎺','🎸','🪕','🎻','🎲','🎯','🎳','🎮','🕹️','🧩'],
+    ['🚗','🚕','🚙','🚌','🚎','🏎️','🚓','🚑','🚒','🚐','🛻','🚚','🚛','🚜','🛵','🏍️','🛺','🚲','🛴','🚨','🚔','🚃','🚋','🚄','🚅','🚂','✈️','🛫','🛬','🚀','🛸','🚁','🛶','⛵','🚤','🛳️','🚢','⚓','🗺️','🗽','🗼','🏰','🏯','🏟️','🎡','🎢','🎠','🏖️','🏝️','🏜️','🌋','⛰️','🏕️','⛺','🏠','🏡','🏢','🏥','🏨','🏫','🕌','🕍','🛕','🌃','🌆','🌇','🌉'],
+    ['⌚','📱','📲','💻','⌨️','🖥️','🖨️','🖱️','💽','💾','💿','📀','📷','📸','📹','🎥','📽️','🎞️','📞','☎️','📺','📻','🎙️','🎛️','🧭','⏱️','⏲️','⏰','🕰️','⌛','⏳','📡','🔋','🔌','💡','🔦','🕯️','🧯','💸','💵','💴','💶','💷','🪙','💰','💳','🧾','💎','🧰','🔧','🔨','🛠️','⛏️','🪓','🔩','⚙️','🧱','🔒','🔓','🔑','🪄','🎁','🎈','🎀','🎊','🎉','📦','📫','✉️','📧','📁','📂','📅','🗓️','📌','📍','📎','✂️'],
+    ['❤️','🧡','💛','💚','💙','💜','🖤','🤍','🤎','💔','❣️','💕','💞','💓','💗','💖','💘','💝','💟','☮️','✝️','☪️','🕉️','☸️','✡️','🔯','🕎','☯️','♈','♉','♊','♋','♌','♍','♎','♏','♐','♑','♒','♓','⚛️','☢️','☣️','🆔','❌','⭕','🛑','⛔','🚫','❗','❓','‼️','⁉️','⚠️','♻️','✅','❎','➕','➖','➗','✖️','™️','©️','®️','🔚','🔙','🔛','🔝','🔜','⬆️','⬇️','⬅️','➡️','↗️','↘️','↙️','↖️'],
+  ];
+  static const emojiCategoryIcons = <IconData>[
+    Icons.history_rounded,
+    Icons.emoji_emotions_outlined,
+    Icons.pets_outlined,
+    Icons.restaurant_outlined,
+    Icons.sports_soccer,
+    Icons.directions_car_outlined,
+    Icons.lightbulb_outline_rounded,
+    Icons.favorite_border_rounded,
+  ];
+
+  void handleInputFocus() {
+    if (inputFocus.hasFocus && composerPanelOpen && mounted) {
+      setState(() => composerPanelOpen = false);
+    }
+  }
+
+  void toggleComposerPanel() {
+    final open = !composerPanelOpen;
+    FocusScope.of(context).unfocus();
+    setState(() {
+      composerPanelOpen = open;
+      if (open) {
+        showingStickerGrid = false;
+        onlyFavoriteStickers = false;
+        selectedEmojiCategory = 0;
+      }
+    });
+    if (!open) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) inputFocus.requestFocus();
+      });
+    }
+  }
+
+  Future<void> loadComposerPreferences() async {
+    try {
+      final directory = await getApplicationSupportDirectory();
+      composerPrefsFile = File(directory.path + '/composer_preferences_' + me + '.json');
+      if (await composerPrefsFile!.exists()) {
+        final decoded = jsonDecode(await composerPrefsFile!.readAsString());
+        if (decoded is Map) {
+          final emojiPrefs = decoded['emojiUsage'];
+          if (emojiPrefs is Map) {
+            for (final entry in emojiPrefs.entries) {
+              if (entry.key is String && entry.value is num) {
+                emojiUsage[entry.key as String] = (entry.value as num).toInt();
+              }
+            }
+          }
+          final stickerPrefs = decoded['stickerUsage'];
+          if (stickerPrefs is Map) {
+            for (final entry in stickerPrefs.entries) {
+              if (entry.key is String && entry.value is num) {
+                stickerUsage[entry.key as String] = (entry.value as num).toInt();
+              }
+            }
+          }
+          final favorites = decoded['favoriteStickerKeys'];
+          if (favorites is List) {
+            favoriteStickerKeys.addAll(favorites.whereType<String>());
+          }
+        }
+      }
+    } catch (error) {
+      debugPrint('Could not load emoji/sticker preferences: $error');
+    }
+    if (mounted) setState(() {});
+  }
+
+  Future<void> saveComposerPreferences() async {
+    final file = composerPrefsFile;
+    if (file == null) return;
+    try {
+      await file.writeAsString(
+        jsonEncode({
+          'emojiUsage': emojiUsage,
+          'stickerUsage': stickerUsage,
+          'favoriteStickerKeys': favoriteStickerKeys.toList(),
+        }),
+        flush: true,
+      );
+    } catch (error) {
+      debugPrint('Could not save emoji/sticker preferences: $error');
+    }
+  }
+
+  List<String> currentEmojiList() {
+    if (selectedEmojiCategory == 0) {
+      final ordered = emojiUsage.entries.toList()
+        ..sort((a, b) => b.value.compareTo(a.value));
+      final mostUsed = ordered.map((entry) => entry.key).take(80).toList();
+      return mostUsed.isEmpty ? emojiCategories.first : mostUsed;
+    }
+    return emojiCategories[selectedEmojiCategory];
+  }
+
+  void insertChatEmoji(String emoji) {
+    final value = input.value;
+    final selection = value.selection;
+    final start = selection.isValid ? selection.start : value.text.length;
+    final end = selection.isValid ? selection.end : value.text.length;
+    final next = value.text.replaceRange(start, end, emoji);
+    input.value = TextEditingValue(
+      text: next,
+      selection: TextSelection.collapsed(offset: start + emoji.length),
+    );
+    emojiUsage[emoji] = (emojiUsage[emoji] ?? 0) + 1;
+    if (mounted) setState(() {});
+    unawaited(saveComposerPreferences());
+  }
+
+  void showStickerActions(
+    String key, {
+    QueryDocumentSnapshot<Map<String, dynamic>>? saved,
+  }) {
+    final isFavorite = favoriteStickerKeys.contains(key);
     showModalBottomSheet<void>(
       context: context,
       builder: (sheet) => SafeArea(
-        child: StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
-          stream: added,
-          builder: (context, snap) => GridView.count(
-            crossAxisCount: 3,
-            padding: const EdgeInsets.all(12),
-            children: [
-              InkWell(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ListTile(
+              leading: Icon(
+                isFavorite ? Icons.star_rounded : Icons.star_border_rounded,
+                color: yellow,
+              ),
+              title: Text(isFavorite ? 'إزالة من المفضلة' : 'إضافة للمفضلة'),
+              onTap: () {
+                Navigator.pop(sheet);
+                toggleFavoriteSticker(key);
+              },
+            ),
+            if (saved != null)
+              ListTile(
+                leading: const Icon(Icons.tune_rounded, color: blue),
+                title: const Text('تعديل أو حذف الملصق'),
                 onTap: () {
                   Navigator.pop(sheet);
-                  addSticker();
+                  manage(saved);
                 },
-                child: const Column(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  children: [
-                    Icon(Icons.add_photo_alternate, size: 48, color: blue),
-                    Text('اعمل ملصق'),
-                  ],
-                ),
               ),
-              for (final d in snap.data?.docs ?? const <QueryDocumentSnapshot<Map<String, dynamic>>>[])
-                if (d.data()['data'] != null)
-                  InkWell(
-                    onTap: () {
-                      Navigator.pop(sheet);
-                      deliver('🤪 ملصق',
-                          {'text': '', 'sticker': 'custom', 'image': d.data()['data'] as Blob});
-                    },
-                    onLongPress: () {
-                      Navigator.pop(sheet);
-                      manage(d);
-                    },
-                    child: Padding(
-                      padding: const EdgeInsets.all(6),
-                      child: Image.memory((d.data()['data'] as Blob).bytes),
-                    ),
-                  ),
-              for (final sticker in all)
-                InkWell(
-                  onTap: () {
-                    Navigator.pop(sheet);
-                    deliver('🤪 ملصق', {'text': '', 'sticker': sticker});
-                  },
-                  child: FittedBox(fit: BoxFit.scaleDown, child: stickerFace(sticker)),
-                ),
-            ],
-          ),
+            ListTile(
+              leading: const Icon(Icons.close_rounded, color: grey),
+              title: const Text('إلغاء'),
+              onTap: () => Navigator.pop(sheet),
+            ),
+          ],
         ),
       ),
     );
   }
 
-  Future<void> sendOwnClip(Map<String, dynamic> data) => deliver('🗣️ 😜', {
+  void toggleFavoriteSticker(String key) {
+    setState(() {
+      if (favoriteStickerKeys.contains(key)) {
+        favoriteStickerKeys.remove(key);
+      } else {
+        favoriteStickerKeys.add(key);
+      }
+    });
+    unawaited(saveComposerPreferences());
+  }
+
+  void useSticker(String key) {
+    stickerUsage[key] = (stickerUsage[key] ?? 0) + 1;
+    unawaited(saveComposerPreferences());
+  }
+
+  Widget emojiPanelGrid() {
+    final emojis = currentEmojiList();
+    return GridView.builder(
+      padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+      itemCount: emojis.length,
+      gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+        crossAxisCount: 8,
+        mainAxisSpacing: 0,
+        crossAxisSpacing: 0,
+        childAspectRatio: 1.08,
+      ),
+      itemBuilder: (context, index) => InkWell(
+        onTap: () => insertChatEmoji(emojis[index]),
+        borderRadius: BorderRadius.circular(7),
+        child: Center(child: Text(emojis[index], style: const TextStyle(fontSize: 25))),
+      ),
+    );
+  }
+
+  Widget emojiCategoryBar() {
+    const labels = [
+      'الأكثر استخداماً',
+      'الوجوه',
+      'الحيوانات والطبيعة',
+      'الأطعمة',
+      'الأنشطة',
+      'السفر والأماكن',
+      'الأشياء',
+      'الرموز',
+    ];
+    return SizedBox(
+      height: 37,
+      child: Row(
+        mainAxisAlignment: MainAxisAlignment.spaceAround,
+        children: List.generate(emojiCategoryIcons.length, (index) {
+          final selected = selectedEmojiCategory == index;
+          return IconButton(
+            tooltip: labels[index],
+            visualDensity: VisualDensity.compact,
+            constraints: const BoxConstraints.tightFor(width: 38, height: 35),
+            padding: EdgeInsets.zero,
+            onPressed: () => setState(() => selectedEmojiCategory = index),
+            icon: Icon(emojiCategoryIcons[index], size: 20, color: selected ? blue : grey),
+            style: IconButton.styleFrom(
+              backgroundColor: selected ? navy2 : Colors.transparent,
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+            ),
+          );
+        }),
+      ),
+    );
+  }
+
+  Widget stickerGrid(List<QueryDocumentSnapshot<Map<String, dynamic>>> docs) {
+    final entries = <Map<String, dynamic>>[];
+    for (final asset in Media.inside('stickers', Media.pictures)) {
+      entries.add({'key': 'asset:' + asset, 'asset': asset});
+    }
+    for (final sticker in stickers) {
+      entries.add({'key': 'builtin:' + sticker, 'asset': sticker});
+    }
+    for (final saved in docs) {
+      final data = saved.data();
+      if (data['data'] is Blob && data['audio'] == null) {
+        entries.add({'key': 'user:' + saved.id, 'doc': saved});
+      }
+    }
+    entries.sort((a, b) {
+      final countA = stickerUsage[a['key'] as String] ?? 0;
+      final countB = stickerUsage[b['key'] as String] ?? 0;
+      return countB.compareTo(countA);
+    });
+    final visible = onlyFavoriteStickers
+        ? entries.where((entry) => favoriteStickerKeys.contains(entry['key'])).toList()
+        : entries;
+    if (visible.isEmpty) {
+      return Center(
+        child: Text(
+          onlyFavoriteStickers ? 'اضغط ⭐ على أي ملصق ليظهر هنا' : 'ما في ملصقات لعرضها حالياً',
+          style: const TextStyle(color: grey),
+        ),
+      );
+    }
+    return GridView.builder(
+      padding: const EdgeInsets.all(6),
+      itemCount: visible.length,
+      gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+        crossAxisCount: 4,
+        mainAxisSpacing: 5,
+        crossAxisSpacing: 5,
+        childAspectRatio: 1,
+      ),
+      itemBuilder: (context, index) {
+        final entry = visible[index];
+        final key = entry['key'] as String;
+        final asset = entry['asset'] as String?;
+        final saved = entry['doc'] as QueryDocumentSnapshot<Map<String, dynamic>>?;
+        final animated = asset?.toLowerCase().endsWith('.gif') ??
+            (saved != null && saved.data()['kind'] == 'gif');
+        return Stack(
+          fit: StackFit.expand,
+          children: [
+            Material(
+              color: const Color(0xFFF7F9FC),
+              borderRadius: BorderRadius.circular(12),
+              child: InkWell(
+                borderRadius: BorderRadius.circular(12),
+                onTap: () {
+                  useSticker(key);
+                  setState(() => composerPanelOpen = false);
+                  if (asset != null) {
+                    deliver('🤪 ملصق', {'text': '', 'sticker': asset});
+                  } else if (saved != null) {
+                    final blob = saved.data()['data'] as Blob;
+                    deliver(
+                      animated ? '🎞️ ملصق متحرك' : '🤪 ملصق',
+                      {
+                        'text': '',
+                        'sticker': animated ? 'custom_gif' : 'custom',
+                        'image': blob,
+                      },
+                    );
+                  }
+                },
+                onLongPress: () {
+                  setState(() => composerPanelOpen = false);
+                  showStickerActions(key, saved: saved);
+                },
+                child: Padding(
+                  padding: const EdgeInsets.all(6),
+                  child: asset != null
+                      ? FittedBox(fit: BoxFit.contain, child: stickerFace(asset))
+                      : Image.memory(
+                          (saved!.data()['data'] as Blob).bytes,
+                          fit: BoxFit.contain,
+                          gaplessPlayback: true,
+                        ),
+                ),
+              ),
+            ),
+            if (animated)
+              PositionedDirectional(
+                start: 5,
+                bottom: 4,
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 1),
+                  decoration: BoxDecoration(
+                    color: Colors.black54,
+                    borderRadius: BorderRadius.circular(5),
+                  ),
+                  child: const Text('GIF', style: TextStyle(color: Colors.white, fontSize: 8, fontWeight: FontWeight.w800)),
+                ),
+              ),
+          ],
+        );
+      },
+    );
+  }
+
+  Widget composerPanel() {
+    return SizedBox(
+      height: 272,
+      child: DecoratedBox(
+        decoration: const BoxDecoration(
+          color: Colors.white,
+          border: Border(top: BorderSide(color: Color(0xFFE8EEF5))),
+        ),
+        child: Column(
+          children: [
+            SizedBox(
+              height: 40,
+              child: Row(
+                children: [
+                  IconButton(
+                    tooltip: 'الإيموجي',
+                    onPressed: () => setState(() {
+                      showingStickerGrid = false;
+                      selectedEmojiCategory = 0;
+                    }),
+                    icon: Icon(Icons.emoji_emotions_outlined, color: showingStickerGrid ? grey : blue),
+                  ),
+                  IconButton(
+                    tooltip: 'الملصقات',
+                    onPressed: () => setState(() {
+                      showingStickerGrid = true;
+                      onlyFavoriteStickers = false;
+                    }),
+                    icon: Icon(Icons.sticky_note_2_outlined, color: showingStickerGrid ? blue : grey),
+                  ),
+                  const Spacer(),
+                  if (showingStickerGrid) ...[
+                    IconButton(
+                      tooltip: 'إضافة ملصق ثابت',
+                      onPressed: () {
+                        setState(() => composerPanelOpen = false);
+                        unawaited(addSticker());
+                      },
+                      icon: const Icon(Icons.add_photo_alternate_outlined, color: blue),
+                    ),
+                    IconButton(
+                      tooltip: 'إضافة GIF متحرك',
+                      onPressed: () {
+                        setState(() => composerPanelOpen = false);
+                        unawaited(addGifSticker());
+                      },
+                      icon: const Icon(Icons.gif, color: blue),
+                    ),
+                    IconButton(
+                      tooltip: onlyFavoriteStickers ? 'عرض كل الملصقات' : 'المفضلة',
+                      onPressed: () => setState(() => onlyFavoriteStickers = !onlyFavoriteStickers),
+                      icon: Icon(
+                        onlyFavoriteStickers ? Icons.star_rounded : Icons.star_border_rounded,
+                        color: onlyFavoriteStickers ? yellow : grey,
+                        size: 21,
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+            Expanded(
+              child: showingStickerGrid
+                  ? StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
+                      stream: myStickers.limit(100).snapshots(),
+                      builder: (context, snap) {
+                        if (snap.hasError) return const Center(child: Text('تعذر تحميل الملصقات'));
+                        if (!snap.hasData) return const Center(child: CircularProgressIndicator(strokeWidth: 2));
+                        return stickerGrid(snap.data!.docs);
+                      },
+                    )
+                  : emojiPanelGrid(),
+            ),
+            if (!showingStickerGrid) emojiCategoryBar(),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Future<void> sendOwnClip(Map<String, dynamic> data) => deliver('مقطع صوتي', {
         'text': '',
         'clip': 'custom',
+        'audioKind': 'clip',
         'audio': data['audio'],
         'ext': data['ext'],
         'title': data['title'],
@@ -3825,7 +5641,8 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
       await uploadParts(files.doc(id).collection('parts'), bytes, (p) {
         if (mounted) setState(() => uploading = p);
       });
-      await deliver(kind == 'video' ? '🎬 فيديو' : '📎 $name', {
+      await deliver(
+          kind == 'video' ? '🎬 فيديو' : (kind == 'gif' ? '🎞️ ملصق GIF' : '📎 $name'), {
         'text': '',
         'file': id,
         'kind': kind,
@@ -3867,6 +5684,31 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
     if (mounted) setState(() => uploading = null);
   }
 
+  // Pick an animated GIF from the phone and keep the original bytes intact.
+  Future<void> pickGif() async {
+    if (uploading != null) return show('استنى اللي قبله يخلص ⏳');
+    try {
+      final picked = await openFile(acceptedTypeGroups: [
+        XTypeGroup(label: 'GIF متحرك', extensions: ['gif'], mimeTypes: ['image/gif'])
+      ]);
+      if (picked == null || !mounted) return;
+      final name = picked.name.isEmpty ? 'sticker.gif' : picked.name;
+      if (!name.toLowerCase().endsWith('.gif')) return show('اختار ملف GIF فقط 🎞️');
+      final length = await picked.length();
+      if (length > maxFile) return show('حجم GIF أكبر من 10 ميجا 🐘');
+      final bytes = await picked.readAsBytes();
+      final valid = bytes.length >= 6 &&
+          (String.fromCharCodes(bytes.take(6)) == 'GIF87a' ||
+              String.fromCharCodes(bytes.take(6)) == 'GIF89a');
+      if (!valid) return show('الملف المختار مش GIF صالح 😕');
+      setState(() => uploading = 0);
+      await sendBig('gif', name, bytes, null);
+    } catch (e) {
+      show('ما زبط ملف GIF: $e');
+    }
+    if (mounted) setState(() => uploading = null);
+  }
+
   Future<void> openBig(Map<String, dynamic> m) async {
     final id = '${m['file']}';
     if (!loading.add(id)) return;
@@ -3879,6 +5721,17 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
       if (!mounted) return;
       if (m['kind'] == 'video') {
         await Navigator.push(context, MaterialPageRoute(builder: (_) => VideoPage(file)));
+      } else if (m['kind'] == 'gif') {
+        await Navigator.push(
+          context,
+          MaterialPageRoute(
+            builder: (_) => Scaffold(
+              backgroundColor: Colors.black,
+              appBar: AppBar(backgroundColor: Colors.black, foregroundColor: Colors.white),
+              body: Center(child: Image.file(file, fit: BoxFit.contain, gaplessPlayback: true)),
+            ),
+          ),
+        );
       } else {
         final opened = await native
             .invokeMethod<bool>('save', {'path': file.path, 'name': name, 'open': true});
@@ -3893,9 +5746,43 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
   }
 
   Widget bigBubble(Map<String, dynamic> m, Color color) {
-    final busy = loading.contains('${m['file']}');
+    final fileId = '${m['file']}';
+    final busy = loading.contains(fileId);
     final size = '${((m['size'] as num) / 1000000).toStringAsFixed(1)} ميجا';
     final thumb = m['thumb'] as Blob?;
+    if (m['kind'] == 'gif') {
+      final future = gifFiles.putIfAbsent(
+        fileId,
+        () => fetchParts(files.doc(fileId).collection('parts'), '${fileId}.gif',
+            (m['size'] as num).toInt()),
+      );
+      return FutureBuilder<File>(
+        future: future,
+        builder: (context, snap) {
+          if (snap.hasError) return Text('تعذر تحميل GIF 😕', style: TextStyle(color: color));
+          if (!snap.hasData) {
+            return const SizedBox(
+              width: 190,
+              height: 130,
+              child: Center(child: CircularProgressIndicator(strokeWidth: 2)),
+            );
+          }
+          return InkWell(
+            onTap: () => openBig(m),
+            child: ClipRRect(
+              borderRadius: BorderRadius.circular(12),
+              child: Image.file(
+                snap.data!,
+                width: 220,
+                height: 180,
+                fit: BoxFit.contain,
+                gaplessPlayback: true,
+              ),
+            ),
+          );
+        },
+      );
+    }
     return InkWell(
       onTap: () => openBig(m),
       child: m['kind'] == 'video'
@@ -3949,9 +5836,19 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
             shrinkWrap: true,
             padding: const EdgeInsets.symmetric(vertical: 8),
             children: [
+              const Padding(
+                padding: EdgeInsets.fromLTRB(16, 14, 16, 8),
+                child: Align(
+                  alignment: Alignment.centerRight,
+                  child: Text(
+                    'مقاطع صوتية',
+                    style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800, color: navy),
+                  ),
+                ),
+              ),
               ListTile(
-                leading: const Icon(Icons.add_circle, size: 40, color: blue),
-                title: const Text('اعمل صوت جديد'),
+                leading: const Icon(Icons.album_rounded, size: 40, color: blue),
+                title: const Text('أنشئ مقطعًا صوتيًا جديدًا'),
                 onTap: () {
                   Navigator.pop(sheet);
                   makeClip();
@@ -3986,7 +5883,7 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
                       icon: const Icon(Icons.play_arrow, color: blue)),
                   onTap: () {
                     Navigator.pop(sheet);
-                    deliver('🗣️ 😜', {'text': '', 'clip': clip});
+                    deliver('مقطع صوتي', {'text': '', 'clip': clip});
                   },
                 ),
             ],
@@ -4001,12 +5898,18 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
     if (mounted) setState(() => replying = null);
     Sfx.play('send');
     final now = FieldValue.serverTimestamp();
-    final last = {'last': summary, 'lastFrom': me, 'lastAt': now};
     final batch = db.batch();
-    batch.set(messages.doc(), {
+    final messageRef = messages.doc();
+    final last = {
+      'last': summary,
+      'lastFrom': me,
+      'lastAt': now,
+    };
+    batch.set(messageRef, {
       ...content,
       'from': me,
       'at': now,
+      'got': false,
       if (reply != null) 'reply': preview(reply),
       if (reply != null) 'replyFrom': reply['from'],
     });
@@ -4014,7 +5917,7 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
     batch.update(friendDoc(widget.uid, me), {...last, 'unread': FieldValue.increment(1)});
     try {
       await batch.commit();
-      unawaited(server('notify', {'to': widget.uid}));
+      unawaited(server('notify', {'to': widget.uid, 'messageId': messageRef.id}));
     } on FirebaseException catch (e) {
       show('ما انبعتت: ${e.code}');
     }
@@ -4060,25 +5963,46 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
       final path = await recorder.stop();
       if (!keep || path == null || length < 1) return;
       final bytes = await File(path).readAsBytes();
-      await deliver('🎤 رسالة صوتية', {'text': '', 'audio': Blob(bytes), 'secs': length});
+      await deliver('رسالة صوتية', {
+        'text': '',
+        'audio': Blob(bytes),
+        'audioKind': 'voice',
+        'secs': length,
+      });
     } catch (e) {
       show('ما زبط التسجيل: $e');
     }
   }
 
-  Future<void> play(String id, Blob audio) async {
+  Future<void> play(String id, Blob audio,
+      {Duration position = Duration.zero}) async {
     try {
-      await player.stop();
-      if (playing == id) {
-        setState(() => playing = null);
+      if (activePlaybackId == id && player.state == PlayerState.paused) {
+        await player.resume();
+        await player.setPlaybackRate(playbackRate);
+        if (mounted) setState(() => playing = id);
         return;
       }
+      if (playing == id) {
+        await player.pause();
+        if (mounted) setState(() => playing = null);
+        return;
+      }
+      activePlaybackId = null;
+      await player.stop();
+      playbackPosition.value = Duration.zero;
+      playbackDuration.value = Duration.zero;
       final dir = await getTemporaryDirectory();
       final file = File('${dir.path}/play_$id.m4a');
       await file.writeAsBytes(audio.bytes);
-      await player.play(DeviceFileSource(file.path));
-      if (mounted) setState(() => playing = id);
+      if (!mounted) return;
+      activePlaybackId = id;
+      setState(() => playing = id);
+      await player.play(DeviceFileSource(file.path), position: position);
+      await player.setPlaybackRate(playbackRate);
     } catch (e) {
+      activePlaybackId = null;
+      if (mounted) setState(() => playing = null);
       show('ما اشتغل الصوت: $e');
     }
   }
@@ -4091,31 +6015,141 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
     }
   }
 
-  Future<void> unsend(String id) async {
-    final last = latestDocs.isNotEmpty && latestDocs.first.id == id;
-    String? file;
-    for (final d in latestDocs) {
-      if (d.id == id) file = d.data()['file'] as String?;
-    }
-    try {
-      await messages.doc(id).delete();
-    } on FirebaseException catch (_) {
-      return show('فات الأوان، شافها 👀');
-    }
-    if (file != null) {
-      try {
-        await deleteParts(files.doc(file).collection('parts'));
-      } catch (_) {}
-    }
-    try {
-      final note = {'last': '🚫 انحذفت رسالة', 'lastFrom': me};
-      if (last) await friendDoc(me, widget.uid).update(note);
-      await friendDoc(widget.uid, me).update({
-        if (last) ...note,
-        if (!last) 'lastFrom': me,
-        'unread': FieldValue.increment(-1),
+  Future<void> unsend(
+    String id, {
+    required bool wasRead,
+    required Map<String, dynamic> message,
+  }) async {
+    final file = message['file'] as String?;
+    final wasAlreadyMarkedDeleted = optimisticDeletedMessageIds.contains(id);
+    if (mounted && !wasAlreadyMarkedDeleted) {
+      setState(() {
+        optimisticDeletedMessageIds.add(id);
+        locallyDeletedMessageIds.add(id);
       });
-    } catch (_) {}
+      if (hiddenMessagesFile != null) unawaited(saveHiddenMessages());
+    }
+
+    try {
+      await messages.doc(id).update({
+        'deleted': true,
+        'deletedBy': me,
+        'deletedAt': FieldValue.serverTimestamp(),
+        'text': 'تمت إزالة هذه الرسالة',
+        'clip': FieldValue.delete(),
+        'audio': FieldValue.delete(),
+        'audioKind': FieldValue.delete(),
+        'image': FieldValue.delete(),
+        'sticker': FieldValue.delete(),
+        'file': FieldValue.delete(),
+        'kind': FieldValue.delete(),
+        'name': FieldValue.delete(),
+        'size': FieldValue.delete(),
+        'thumb': FieldValue.delete(),
+        'secs': FieldValue.delete(),
+        'title': FieldValue.delete(),
+        'ext': FieldValue.delete(),
+        'reactions': FieldValue.delete(),
+        'reply': FieldValue.delete(),
+        'replyFrom': FieldValue.delete(),
+      });
+    } on FirebaseException catch (error) {
+      if (mounted && !wasAlreadyMarkedDeleted) {
+        setState(() {
+          optimisticDeletedMessageIds.remove(id);
+          locallyDeletedMessageIds.remove(id);
+        });
+        if (hiddenMessagesFile != null) unawaited(saveHiddenMessages());
+      }
+      final detail = error.code == 'permission-denied'
+          ? 'قواعد Firestore لا تسمح بتعديل الرسالة المحذوفة (' + error.code + ')'
+          : 'ما قدرت أزيل الرسالة لدى الجميع: ' + error.code;
+      return show(detail);
+    }
+
+    // Tell the recipient device to remove this exact message's notification.
+    unawaited(server('cancelNotification', {
+      'to': widget.uid,
+      'messageId': id,
+    }));
+
+    // Compare against the authoritative preview IDs in a transaction. This prevents
+    // a delayed local message snapshot from making an older deletion overwrite a newer message.
+    final ownPreviewRef = friendDoc(me, widget.uid);
+    final recipientPreviewRef = friendDoc(widget.uid, me);
+    try {
+      await db.runTransaction((transaction) async {
+        final ownSnapshot = await transaction.get(ownPreviewRef);
+        final recipientSnapshot = await transaction.get(recipientPreviewRef);
+
+        bool pointsToDeletedMessage(Map<String, dynamic>? data) {
+          if (data == null) return false;
+          // Compare the preview timestamp and sender to avoid clearing a newer message.
+          final latestAt = data['lastAt'] as Timestamp?;
+          final deletedAt = message['at'] as Timestamp?;
+          return latestAt != null &&
+              deletedAt != null &&
+              latestAt.compareTo(deletedAt) == 0 &&
+              data['lastFrom'] == message['from'];
+        }
+
+        // The current user's own friend document may clear lastFrom.
+        // The other user's document must retain lastFrom == request.auth.uid
+        // to satisfy the existing Firestore friend-update rule.
+        final ownPreviewUpdate = {
+          'last': 'تم حذف رسالة',
+          'lastFrom': FieldValue.delete(),
+        };
+        final recipientPreviewUpdate = {
+          'last': 'تم حذف رسالة',
+          'lastFrom': me,
+        };
+        if (pointsToDeletedMessage(ownSnapshot.data())) {
+          transaction.update(ownPreviewRef, ownPreviewUpdate);
+        }
+
+        final recipientUpdate = <String, dynamic>{};
+        final recipientData = recipientSnapshot.data();
+        final deletedPreviewIsLatest = pointsToDeletedMessage(recipientData);
+        if (deletedPreviewIsLatest) {
+          recipientUpdate.addAll(recipientPreviewUpdate);
+        }
+
+        // Existing rules allow a sender to decrement unread only when the
+        // recipient preview still identifies that sender. Never fail the
+        // whole deletion transaction on an update the rules reject.
+        final canDecrementUnread = deletedPreviewIsLatest ||
+            recipientData?['lastFrom'] == me;
+        final waiting = (recipientData?['unread'] as num?) ?? 0;
+        if (!wasRead && canDecrementUnread && waiting > 0) {
+          recipientUpdate['unread'] = FieldValue.increment(-1);
+        }
+        if (recipientUpdate.isNotEmpty) {
+          transaction.update(recipientPreviewRef, recipientUpdate);
+        }
+      });
+    } catch (error) {
+      debugPrint('Could not safely refresh deleted-message preview: $error');
+    }
+
+    // File-part cleanup is secondary; never delay the visible deletion for it.
+    if (file != null) {
+      unawaited(() async {
+        try {
+          await deleteParts(files.doc(file).collection('parts'));
+        } catch (_) {}
+      }());
+    }
+  }
+
+  Future<void> deleteForEveryone(String id, Map<String, dynamic> message) async {
+    final confirmed = await sure(
+      'حذف لدى الجميع',
+      'سيتم حذف الرسالة من المحادثة عندك وعند الطرف الآخر.',
+      'حذف لدى الجميع',
+    );
+    if (!confirmed || !mounted) return;
+    await unsend(id, wasRead: message['read'] == true, message: message);
   }
 
   void options(String id, Map<String, dynamic> m) {
@@ -4174,16 +6208,43 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
                   editSticker((m['image'] as Blob).bytes, saved: {});
                 },
               ),
-            if (m['from'] == me && m['read'] != true)
+            ListTile(
+              leading: const Icon(Icons.delete_outline, color: grey),
+              title: const Text('حذف لدي'),
+              subtitle: const Text('تختفي من هذا الجهاز فقط'),
+              onTap: () {
+                Navigator.pop(sheet);
+                deleteForMe(id);
+              },
+            ),
+            if (m['from'] == me)
               ListTile(
-                leading: const Icon(Icons.delete, color: Colors.red),
-                title: const Text('احذفها قبل ما يشوفها 🤫'),
+                leading: const Icon(Icons.delete_forever, color: Colors.red),
+                title: const Text('حذف لدى الجميع'),
+                subtitle: const Text('إزالة الرسالة من المحادثة عند الطرفين'),
                 onTap: () {
                   Navigator.pop(sheet);
-                  unsend(id);
+                  deleteForEveryone(id, m);
                 },
               ),
           ],
+        ),
+      ),
+    );
+  }
+
+  // A removed message can still be cleared from this phone.
+  void removedOptions(String id) {
+    showModalBottomSheet<void>(
+      context: context,
+      builder: (sheet) => SafeArea(
+        child: ListTile(
+          leading: const Icon(Icons.delete_outline, color: grey),
+          title: const Text('حذف لدي'),
+          onTap: () {
+            Navigator.pop(sheet);
+            deleteForMe(id);
+          },
         ),
       ),
     );
@@ -4201,6 +6262,9 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
 
   Widget bubble(String id, Map<String, dynamic> m, bool pending) {
     final mine = m['from'] == me;
+    final removed = m['deleted'] == true ||
+        optimisticDeletedMessageIds.contains(id) ||
+        locallyDeletedMessageIds.contains(id);
     final color = mine ? Colors.white : ink;
     final audio = m['audio'] as Blob?;
     final image = m['image'] as Blob?;
@@ -4213,35 +6277,53 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
     final reactions =
         counts.entries.map((e) => e.value > 1 ? '${e.key} ${e.value}' : e.key).join('  ');
     final secs = (m['secs'] as num?)?.toInt() ?? 0;
+    // Only a message that has just arrived pops in.
+    final at = (m['at'] as Timestamp?)?.toDate();
+    final fresh = at == null || DateTime.now().difference(at).inSeconds < 5;
     return TweenAnimationBuilder<double>(
-      key: ValueKey(id),
-      tween: Tween(begin: 0.6, end: 1),
-      duration: const Duration(milliseconds: 350),
-      curve: Curves.easeOutBack,
+      key: ValueKey<String>(id),
+      tween: Tween(begin: fresh ? 0.85 : 1.0, end: 1.0),
+      duration: const Duration(milliseconds: 180),
+      curve: Curves.easeOut,
       builder: (_, scale, child) => Transform.scale(scale: scale, child: child),
       child: Align(
-      alignment: mine ? AlignmentDirectional.centerStart : AlignmentDirectional.centerEnd,
+      alignment: mine ? Alignment.centerLeft : Alignment.centerRight,
       child: GestureDetector(
         onLongPress: () {
           HapticFeedback.mediumImpact();
+          if (removed) return removedOptions(id);
           options(id, m);
         },
         child: Column(
-          crossAxisAlignment: mine ? CrossAxisAlignment.start : CrossAxisAlignment.end,
+          crossAxisAlignment: mine ? CrossAxisAlignment.end : CrossAxisAlignment.start,
           children: [
             Container(
               constraints: const BoxConstraints(maxWidth: 280),
-              margin: EdgeInsets.only(bottom: reactions.isEmpty && !mine ? 8 : 2),
+              margin: EdgeInsets.only(bottom: removed || (reactions.isEmpty && !mine) ? 8 : 2),
               padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 11),
               decoration: BoxDecoration(
-                color: sticker != null ? Colors.transparent : (mine ? blue : Colors.white),
+                color: removed
+                    ? const Color(0xFFF0F2F5)
+                    : (sticker != null ? Colors.transparent : (mine ? blue : Colors.white)),
                 borderRadius: BorderRadius.circular(20),
               ),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  if (m['reply'] != null)
+                  if (removed)
+                    Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        const Icon(Icons.block_rounded, size: 16, color: grey),
+                        const SizedBox(width: 6),
+                        Text(
+                          mine ? 'حذفت هذه الرسالة' : 'تم حذف هذه الرسالة',
+                          style: const TextStyle(color: grey, fontSize: 13, fontStyle: FontStyle.italic),
+                        ),
+                      ],
+                    )
+                  else if (m['reply'] != null)
                     Container(
                       margin: const EdgeInsets.only(bottom: 6),
                       padding: const EdgeInsetsDirectional.only(start: 8),
@@ -4255,9 +6337,9 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
                         style: TextStyle(fontSize: 13, color: color.withAlpha(190)),
                       ),
                     ),
-                  if (m['file'] != null)
+                  if (!removed && m['file'] != null)
                     bigBubble(m, color)
-                  else if (image != null && sticker == null && clip == null)
+                  else if (!removed && image != null && sticker == null && clip == null)
                     GestureDetector(
                       onTap: () => Navigator.push(
                         context,
@@ -4276,61 +6358,129 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
                         child: Image.memory(image.bytes, width: 240, gaplessPlayback: true),
                       ),
                     )
-                  else if (image != null && clip == null)
+                  else if (!removed && image != null && clip == null)
                     Image.memory(image.bytes, width: 150, gaplessPlayback: true)
-                  else if (sticker != null)
+                  else if (!removed && sticker != null)
                     stickerFace(sticker)
-                  else if (clip != null)
-                    InkWell(
-                      onTap: () => clip == 'custom'
-                          ? playBytes(id, audio!.bytes, '${m['ext']}')
-                          : playClip(id, clip),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Icon(playing == id ? Icons.stop_circle : Icons.play_circle_fill,
-                              size: 36, color: color),
-                          const SizedBox(width: 8),
-                          if (clip != 'custom')
-                            clipIcon(clip, 44)
-                          else if (image != null)
-                            squarePicture(image, 44)
-                          else
-                            Text(face(id), style: const TextStyle(fontSize: 32)),
-                          const SizedBox(width: 8),
-                          Flexible(
-                              child: Text(clip == 'custom' ? '${m['title']}' : clipName(clip),
-                                  style: TextStyle(fontSize: 16, color: color))),
-                        ],
-                      ),
+                  else if (!removed && (clip != null || audio != null))
+                    Builder(
+                      builder: (context) {
+                        final isVoiceNote = audio != null &&
+                            (m['audioKind'] == 'voice' ||
+                                (clip == null && m['audioKind'] != 'clip'));
+                        final audioLabel = isVoiceNote
+                            ? 'رسالة صوتية'
+                            : (clip == 'custom'
+                                ? ('${m['title'] ?? 'مقطع صوتي'}')
+                                : (clip != null ? clipName(clip) : 'مقطع صوتي'));
+                        return Row(
+                          textDirection: TextDirection.ltr,
+                          mainAxisSize: MainAxisSize.max,
+                          crossAxisAlignment: CrossAxisAlignment.center,
+                          children: [
+                            isVoiceNote
+                                ? Container(
+                                    width: 52,
+                                    height: 52,
+                                    alignment: Alignment.center,
+                                    decoration: BoxDecoration(
+                                      shape: BoxShape.circle,
+                                      color: mine
+                                          ? const Color(0xFFE9F5FD)
+                                          : const Color(0xFFEAF4FB),
+                                    ),
+                                    child: Icon(
+                                      Icons.mic_rounded,
+                                      size: 27,
+                                      color: const Color(0xFF278FCF),
+                                    ),
+                                  )
+                                : AudioCoverPulse(
+                                    child: clip != null && clip != 'custom'
+                                        ? clipIcon(clip, 46)
+                                        : clip == 'custom' && image != null
+                                            ? squarePicture(image, 46)
+                                            : Container(
+                                                width: 46,
+                                                height: 46,
+                                                alignment: Alignment.center,
+                                                decoration: const BoxDecoration(
+                                                  shape: BoxShape.circle,
+                                                  color: Color(0xFFEAF4FB),
+                                                ),
+                                                child: const Icon(
+                                                  Icons.music_note_rounded,
+                                                  color: Color(0xFF278FCF),
+                                                ),
+                                              ),
+                                  ),
+                            const SizedBox(width: 8),
+                            Material(
+                              color: mine ? const Color(0xFFF4FAFF) : blue,
+                              shape: const CircleBorder(),
+                              child: InkWell(
+                                customBorder: const CircleBorder(),
+                                onTap: () => toggleAudioMessage(id, m),
+                                child: SizedBox(
+                                  width: 38,
+                                  height: 38,
+                                  child: Center(
+                                    child: Icon(
+                                      playing == id
+                                          ? Icons.pause_rounded
+                                          : Icons.play_arrow_rounded,
+                                      size: 25,
+                                      color: mine ? blue : Colors.white,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 9),
+                            Expanded(
+                              child: FutureBuilder<AudioWaveData?>(
+                                future: waveformForMessage(id, m),
+                                builder: (context, snapshot) => AudioWaveformProgress(
+                                  data: snapshot.data,
+                                  active: activePlaybackId == id,
+                                  position: playbackPosition,
+                                  duration: playbackDuration,
+                                  fallbackSeconds: secs,
+                                  playedColor: mine
+                                      ? const Color(0xFFF7FCFF)
+                                      : const Color(0xFF168BD6),
+                                  unplayedColor: mine
+                                      ? const Color(0xFFAEDCF8)
+                                      : const Color(0xFFC9D3DC),
+                                  timeColor: mine
+                                      ? const Color(0xFFD9EFFB)
+                                      : const Color(0xFF8493A1),
+                                  onSeek: (position) => seekAudioMessage(id, m, position),
+                                  playbackRate: playbackRate,
+                                  showRate: playing == id,
+                                  onRateTap: cyclePlaybackRate,
+                                  label: audioLabel,
+                                  labelIcon: isVoiceNote
+                                      ? Icons.mic_rounded
+                                      : Icons.music_note_rounded,
+                                ),
+                              ),
+                            ),
+                          ],
+                        );
+                      },
                     )
-                  else if (audio != null)
-                    InkWell(
-                      onTap: () => play(id, audio),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Icon(playing == id ? Icons.stop_circle : Icons.play_circle_fill,
-                              size: 36, color: color),
-                          const SizedBox(width: 10),
-                          Icon(Icons.graphic_eq, color: color),
-                          const SizedBox(width: 10),
-                          Text('0:${secs.toString().padLeft(2, '0')}',
-                              style: TextStyle(color: color)),
-                        ],
-                      ),
-                    )
-                  else
+                  else if (!removed)
                     Text('${m['text']}', style: TextStyle(fontSize: 16, color: color)),
                 ],
               ),
             ),
-            if (reactions.isNotEmpty)
+            if (!removed && reactions.isNotEmpty)
               Padding(
                 padding: EdgeInsets.only(bottom: mine ? 2 : 8),
                 child: Text(reactions, style: const TextStyle(fontSize: 18)),
               ),
-            if (mine)
+            if (mine && !removed)
               Padding(padding: const EdgeInsets.only(bottom: 8), child: ticks(m, pending)),
           ],
         ),
@@ -4339,12 +6489,30 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
   }
 
   Widget sendButton(IconData icon, VoidCallback onPressed) {
-    return Container(
-      decoration: const BoxDecoration(gradient: brand, shape: BoxShape.circle),
-      child: IconButton(onPressed: onPressed, icon: Icon(icon, color: Colors.white)),
+    return Material(
+      color: blue,
+      shape: const CircleBorder(),
+      child: IconButton(
+        tooltip: 'إرسال',
+        onPressed: onPressed,
+        icon: Icon(icon, color: Colors.white),
+      ),
     );
   }
 
+  void choosePhotoSource() {
+    choose(context, [
+      ('gallery', 'من المعرض', () => sendPhoto(ImageSource.gallery)),
+      ('camera', 'التقاط صورة', () => sendPhoto(ImageSource.camera)),
+    ]);
+  }
+
+  void chooseVideoSource() {
+    choose(context, [
+      ('video_gallery', 'من المعرض', () => sendVideo(ImageSource.gallery)),
+      ('videocam', 'تصوير فيديو', () => sendVideo(ImageSource.camera)),
+    ]);
+  }
   Widget composer() {
     if (recording) {
       return Row(
@@ -4355,7 +6523,7 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
           Expanded(
             child: Text('🔴 طربنا يا فنان... 0:${seconds.toString().padLeft(2, '0')}',
                 textAlign: TextAlign.center,
-                style: const TextStyle(fontSize: 16, color: Colors.white)),
+                style: const TextStyle(fontSize: 16, color: navy)),
           ),
           sendButton(Icons.send_rounded, () => stopRecording(true)),
         ],
@@ -4363,31 +6531,35 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
     }
     return Row(
       children: [
-        tileButton(
-            'sticker',
-            'ملصقات',
-            () => choose(context, [
-                  ('sticker', 'ملصقات', pickSticker),
-                  ('sounds', 'صوتيات', pickClip),
-                ]),
-            36,
-            Colors.white),
+        tileButton('sticker', 'إيموجي وملصقات', toggleComposerPanel, 33, Colors.white),
+        const SizedBox(width: 2),
+        tileButton('dj', 'مقاطع صوتية', pickClip, 33, Colors.white),
         const SizedBox(width: 4),
         Expanded(
           child: TextField(
             controller: input,
+            focusNode: inputFocus,
             minLines: 1,
             maxLines: 4,
             textInputAction: TextInputAction.send,
             onSubmitted: (_) => send(),
             decoration: InputDecoration(
-              hintText: 'انطق هالجوهرة 💎',
+              hintText: 'اكتب رسالة...',
+              hintStyle: const TextStyle(color: grey),
               filled: true,
-              fillColor: Colors.white,
-              contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+              fillColor: bg,
+              contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 11),
               border: OutlineInputBorder(
                 borderRadius: BorderRadius.circular(24),
-                borderSide: BorderSide.none,
+                borderSide: const BorderSide(color: Color(0xFFE4EAF1)),
+              ),
+              enabledBorder: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(24),
+                borderSide: const BorderSide(color: Color(0xFFE4EAF1)),
+              ),
+              focusedBorder: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(24),
+                borderSide: const BorderSide(color: blue, width: 1.2),
               ),
             ),
           ),
@@ -4397,18 +6569,9 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
             'clip',
             'إرفاق',
             () => choose(context, [
-                  ('camera', 'صورة', () => sendPhoto(ImageSource.gallery)),
-                  ('videocam', 'فيديو', () => sendVideo(ImageSource.gallery)),
+                  ('camera', 'صورة', choosePhotoSource),
+                  ('videocam', 'فيديو', chooseVideoSource),
                   ('clip', 'ملف', sendFile),
-                ]),
-            36,
-            Colors.white),
-        tileButton(
-            'camera',
-            'الكاميرا',
-            () => choose(context, [
-                  ('camera', 'صوّر صورة', () => sendPhoto(ImageSource.camera)),
-                  ('videocam', 'صوّر فيديو', () => sendVideo(ImageSource.camera)),
                 ]),
             36,
             Colors.white),
@@ -4440,11 +6603,11 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
                 controller: query,
                 autofocus: true,
                 onChanged: (_) => setState(() {}),
-                style: const TextStyle(color: Colors.white),
-                cursorColor: Colors.white,
+                style: const TextStyle(color: navy),
+                cursorColor: blue,
                 decoration: const InputDecoration(
                     hintText: 'دوّر بالمحادثة...',
-                    hintStyle: TextStyle(color: Colors.white70),
+                    hintStyle: TextStyle(color: grey),
                     border: InputBorder.none),
               ),
             )
@@ -4472,8 +6635,8 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
                             widget.uid,
                             builder: (context, online, seen) {
                               final note = online
-                                  ? 'نشط الآن 🟢'
-                                  : (seen != null ? lastSeen(seen) : bio);
+                                  ? 'نشط الآن'
+                                  : (seen != null ? activitySince(seen) : bio);
                               return Column(
                                 crossAxisAlignment: CrossAxisAlignment.start,
                                 children: [
@@ -4485,7 +6648,7 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
                                         maxLines: 1,
                                         overflow: TextOverflow.ellipsis,
                                         style: const TextStyle(
-                                            fontSize: 12, color: Colors.white70)),
+                                            fontSize: 12, color: grey)),
                                 ],
                               );
                             },
@@ -4526,6 +6689,9 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
                   if (snap.hasError) {
                     return const Center(child: Text('ما بتقدروا تحكوا مع بعض هلأ 🚫'));
                   }
+                  if (!hiddenMessagesReady || !snap.hasData) {
+                    return const Center(child: CircularProgressIndicator());
+                  }
                   final from = since;
                   final wanted = searching ? searchKey(query.text) : '';
                   final docs = (snap.data?.docs ?? []).where((d) {
@@ -4534,7 +6700,7 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
                       return false;
                     }
                     return from == null || at == null || at.compareTo(from) > 0;
-                  });
+                  }).where((d) => !hiddenMessageIds.contains(d.id)).toList();
                   if (snap.hasData && docs.isEmpty && wanted.isNotEmpty) {
                     return const Center(child: Text('ما لقيت إشي 🔍'));
                   }
@@ -4544,12 +6710,20 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
                             textAlign: TextAlign.center,
                             style: TextStyle(fontSize: 18, color: grey)));
                   }
-                  return ListView(
+                  final places = {for (var i = 0; i < docs.length; i++) docs[i].id: i};
+                  return ListView.builder(
                     reverse: true,
                     padding: const EdgeInsets.all(14),
-                    children: [
-                      for (final d in docs) bubble(d.id, d.data(), d.metadata.hasPendingWrites)
-                    ],
+                    itemCount: docs.length,
+                    findChildIndexCallback: (key) => places[(key as ValueKey<String>).value],
+                    itemBuilder: (context, index) {
+                      final d = docs[index];
+                      return bubble(
+                        d.id,
+                        d.data(),
+                        d.metadata.hasPendingWrites,
+                      );
+                    },
                   );
                 },
               ),
@@ -4581,9 +6755,20 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
                 ),
               ),
             Container(
-                color: navy,
-                padding: const EdgeInsets.fromLTRB(6, 8, 6, 6),
-                child: composer()),
+              decoration: const BoxDecoration(
+                color: Colors.white,
+                border: Border(top: BorderSide(color: Color(0xFFE8EEF5))),
+              ),
+              padding: const EdgeInsets.fromLTRB(8, 8, 8, 6),
+              child: composer(),
+            ),
+            if (!recording)
+              AnimatedSize(
+                duration: const Duration(milliseconds: 190),
+                curve: Curves.easeOutCubic,
+                alignment: Alignment.topCenter,
+                child: composerPanelOpen ? composerPanel() : const SizedBox.shrink(),
+              ),
           ],
         ),
       ),
