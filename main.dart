@@ -10,6 +10,7 @@ import 'package:firebase_core/firebase_core.dart';
 import 'package:file_selector/file_selector.dart';
 import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:audioplayers/audioplayers.dart' hide Source;
+import 'package:just_waveform/just_waveform.dart' as jw;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:google_mlkit_subject_segmentation/google_mlkit_subject_segmentation.dart';
@@ -421,29 +422,46 @@ void burst(BuildContext context, String emoji) {
 }
 
 
-class AudioWaveformProgress extends StatelessWidget {
+class AudioWaveData {
+  const AudioWaveData({required this.peaks, required this.duration});
+  final List<double> peaks;
+  final Duration duration;
+}
+
+class AudioWaveformProgress extends StatefulWidget {
   const AudioWaveformProgress({
     super.key,
+    required this.data,
     required this.active,
     required this.position,
     required this.duration,
     required this.fallbackSeconds,
     required this.playedColor,
     required this.unplayedColor,
+    required this.timeColor,
+    required this.onSeek,
+    required this.playbackRate,
+    required this.onRateTap,
   });
 
+  final AudioWaveData? data;
   final bool active;
-  final ValueNotifier<Duration> position;
-  final ValueNotifier<Duration> duration;
+  final ValueListenable<Duration> position;
+  final ValueListenable<Duration> duration;
   final int fallbackSeconds;
   final Color playedColor;
   final Color unplayedColor;
+  final Color timeColor;
+  final ValueChanged<Duration> onSeek;
+  final double playbackRate;
+  final VoidCallback onRateTap;
 
-  static const heights = <double>[
-    0.20, 0.34, 0.56, 0.40, 0.72, 0.52, 0.30, 0.62, 0.86,
-    0.58, 0.36, 0.68, 0.92, 0.62, 0.44, 0.76, 0.50, 0.30,
-    0.58, 0.82, 0.54, 0.36, 0.66, 0.46, 0.24, 0.40, 0.18,
-  ];
+  @override
+  State<AudioWaveformProgress> createState() => _AudioWaveformProgressState();
+}
+
+class _AudioWaveformProgressState extends State<AudioWaveformProgress> {
+  double? dragProgress;
 
   static String formatTime(Duration value) {
     final seconds = value.inSeconds;
@@ -451,83 +469,190 @@ class AudioWaveformProgress extends StatelessWidget {
         '${(seconds % 60).toString().padLeft(2, '0')}';
   }
 
-  Widget buildWave(Duration total, Duration current) {
-    final safeTotal = total > Duration.zero
-        ? total
-        : Duration(seconds: fallbackSeconds);
-    final safeCurrent = current > safeTotal ? safeTotal : current;
-    final progress = active && safeTotal > Duration.zero
-        ? (safeCurrent.inMilliseconds / safeTotal.inMilliseconds).clamp(0.0, 1.0)
-        : 0.0;
-    final playedBars = (progress * heights.length).floor();
-
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        SizedBox(
-          height: 28,
-          child: Row(
-            mainAxisSize: MainAxisSize.max,
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            crossAxisAlignment: CrossAxisAlignment.center,
-            children: [
-              for (var i = 0; i < heights.length; i++)
-                Container(
-                  width: 2.4,
-                  height: 5 + heights[i] * 20,
-                  decoration: BoxDecoration(
-                    color: i < playedBars ? playedColor : unplayedColor,
-                    borderRadius: BorderRadius.circular(5),
-                  ),
-                ),
-            ],
-          ),
-        ),
-        const SizedBox(height: 3),
-        Row(
-          textDirection: TextDirection.ltr,
-          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-          children: [
-            Text(
-              formatTime(safeCurrent),
-              style: TextStyle(
-                fontSize: 10,
-                color: unplayedColor.withAlpha(240),
-                fontFeatures: const [ui.FontFeature.tabularFigures()],
-              ),
-            ),
-            Text(
-              formatTime(safeTotal),
-              style: TextStyle(
-                fontSize: 10,
-                color: unplayedColor.withAlpha(240),
-                fontFeatures: const [ui.FontFeature.tabularFigures()],
-              ),
-            ),
-          ],
-        ),
-      ],
-    );
+  void updateDrag(double dx, double width) {
+    if (width <= 0) return;
+    setState(() => dragProgress = (dx / width).clamp(0.0, 1.0).toDouble());
   }
 
   @override
   Widget build(BuildContext context) {
-    if (!active) {
-      return buildWave(Duration(seconds: fallbackSeconds), Duration.zero);
-    }
     return ValueListenableBuilder<Duration>(
-      valueListenable: duration,
-      builder: (context, total, _) =>
-          ValueListenableBuilder<Duration>(
-        valueListenable: position,
-        builder: (context, current, _) => buildWave(total, current),
-      ),
+      valueListenable: widget.duration,
+      builder: (context, liveDuration, _) {
+        return ValueListenableBuilder<Duration>(
+          valueListenable: widget.position,
+          builder: (context, livePosition, _) {
+            final total = widget.active && liveDuration > Duration.zero
+                ? liveDuration
+                : (widget.data?.duration ??
+                    Duration(seconds: widget.fallbackSeconds));
+            final current = widget.active ? livePosition : Duration.zero;
+            final fraction = total > Duration.zero
+                ? (current.inMilliseconds / total.inMilliseconds)
+                    .clamp(0.0, 1.0)
+                    .toDouble()
+                : 0.0;
+            final shownProgress = dragProgress ?? fraction;
+            final shownPosition = dragProgress == null || total <= Duration.zero
+                ? current
+                : Duration(
+                    milliseconds: (total.inMilliseconds * dragProgress!).round(),
+                  );
+
+            return Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                LayoutBuilder(
+                  builder: (context, constraints) {
+                    final width = constraints.maxWidth;
+                    return GestureDetector(
+                      behavior: HitTestBehavior.opaque,
+                      onTapUp: (details) {
+                        if (total <= Duration.zero || width <= 0) return;
+                        final p = (details.localPosition.dx / width)
+                            .clamp(0.0, 1.0)
+                            .toDouble();
+                        widget.onSeek(Duration(
+                          milliseconds: (total.inMilliseconds * p).round(),
+                        ));
+                      },
+                      onHorizontalDragStart: (details) =>
+                          updateDrag(details.localPosition.dx, width),
+                      onHorizontalDragUpdate: (details) =>
+                          updateDrag(details.localPosition.dx, width),
+                      onHorizontalDragEnd: (_) {
+                        final p = dragProgress;
+                        if (p != null && total > Duration.zero) {
+                          widget.onSeek(Duration(
+                            milliseconds: (total.inMilliseconds * p).round(),
+                          ));
+                        }
+                        setState(() => dragProgress = null);
+                      },
+                      child: SizedBox(
+                        height: 32,
+                        width: double.infinity,
+                        child: CustomPaint(
+                          painter: _AudioWaveformPainter(
+                            peaks: widget.data?.peaks ?? const <double>[],
+                            progress: shownProgress,
+                            playedColor: widget.playedColor,
+                            unplayedColor: widget.unplayedColor,
+                          ),
+                        ),
+                      ),
+                    );
+                  },
+                ),
+                const SizedBox(height: 3),
+                Row(
+                  textDirection: TextDirection.ltr,
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Text(
+                      formatTime(shownPosition),
+                      style: TextStyle(
+                        fontSize: 9.5,
+                        color: widget.timeColor,
+                        fontFeatures: const [ui.FontFeature.tabularFigures()],
+                      ),
+                    ),
+                    InkWell(
+                      onTap: widget.onRateTap,
+                      borderRadius: BorderRadius.circular(8),
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                        decoration: BoxDecoration(
+                          color: widget.playedColor.withAlpha(28),
+                          borderRadius: BorderRadius.circular(8),
+                        ),
+                        child: Text(
+                          '${widget.playbackRate == widget.playbackRate.roundToDouble() ? widget.playbackRate.toStringAsFixed(0) : widget.playbackRate.toString()}×',
+                          style: TextStyle(
+                            fontSize: 9.5,
+                            fontWeight: FontWeight.w800,
+                            color: widget.playedColor,
+                          ),
+                        ),
+                      ),
+                    ),
+                    Text(
+                      formatTime(total),
+                      style: TextStyle(
+                        fontSize: 9.5,
+                        color: widget.timeColor,
+                        fontFeatures: const [ui.FontFeature.tabularFigures()],
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            );
+          },
+        );
+      },
     );
   }
 }
 
-class AudioCoverPulse extends StatefulWidget {
+class _AudioWaveformPainter extends CustomPainter {
+  const _AudioWaveformPainter({
+    required this.peaks,
+    required this.progress,
+    required this.playedColor,
+    required this.unplayedColor,
+  });
+  final List<double> peaks;
+  final double progress;
+  final Color playedColor;
+  final Color unplayedColor;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final center = size.height / 2;
+    if (peaks.isEmpty) {
+      final paint = Paint()
+        ..color = unplayedColor.withAlpha(130)
+        ..strokeWidth = 2
+        ..strokeCap = StrokeCap.round;
+      canvas.drawLine(Offset(0, center), Offset(size.width, center), paint);
+      return;
+    }
+
+    final count = math.min(peaks.length, math.max(18, (size.width / 3.1).floor())).toInt();
+    final slot = size.width / count;
+    final barWidth = math.min(3.2, math.max(1.7, slot * 0.52)).toDouble();
+    final playedUntil = size.width * progress.clamp(0.0, 1.0).toDouble();
+
+    for (var i = 0; i < count; i++) {
+      final peakIndex = math.min(
+        peaks.length - 1,
+        (i * peaks.length / count).floor(),
+      ).toInt();
+      final amplitude = peaks[peakIndex].clamp(0.0, 1.0).toDouble();
+      final height = 4.0 + amplitude * 22.0;
+      final left = (i * slot + (slot - barWidth) / 2).toDouble();
+      final paint = Paint()
+        ..color = (left + barWidth / 2) <= playedUntil ? playedColor : unplayedColor;
+      canvas.drawRRect(
+        RRect.fromRectAndRadius(
+          Rect.fromLTWH(left, center - height / 2, barWidth, height),
+          Radius.circular(barWidth / 2),
+        ),
+        paint,
+      );
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _AudioWaveformPainter oldDelegate) =>
+      oldDelegate.peaks != peaks ||
+      oldDelegate.progress != progress ||
+      oldDelegate.playedColor != playedColor ||
+      oldDelegate.unplayedColor != unplayedColor;
+}
+
+class AudioCoverPulse extends StatelessWidget {
   const AudioCoverPulse({
     super.key,
     required this.playing,
@@ -541,89 +666,28 @@ class AudioCoverPulse extends StatefulWidget {
   final Color glowColor;
 
   @override
-  State<AudioCoverPulse> createState() => _AudioCoverPulseState();
-}
-
-class _AudioCoverPulseState extends State<AudioCoverPulse>
-    with SingleTickerProviderStateMixin {
-  late final AnimationController pulse = AnimationController(
-    vsync: this,
-    duration: const Duration(milliseconds: 1500),
-  );
-
-  @override
-  void initState() {
-    super.initState();
-    if (widget.playing) pulse.repeat(reverse: true);
-  }
-
-  @override
-  void didUpdateWidget(AudioCoverPulse oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (widget.playing && !pulse.isAnimating) {
-      pulse.repeat(reverse: true);
-    } else if (!widget.playing && pulse.isAnimating) {
-      pulse.stop();
-      pulse.value = 0;
-    }
-  }
-
-  @override
-  void dispose() {
-    pulse.dispose();
-    super.dispose();
-  }
-
-  @override
   Widget build(BuildContext context) {
-    return AnimatedBuilder(
-      animation: pulse,
-      builder: (context, _) {
-        final strength = widget.playing ? pulse.value : 0.0;
-        return Transform.scale(
-          scale: 1.0 + strength * 0.012,
-          child: Container(
-            width: 56,
-            height: 56,
-            alignment: Alignment.center,
-            decoration: BoxDecoration(
-              shape: BoxShape.circle,
-              color: Colors.white,
-              border: Border.all(
-                color: widget.ringColor,
-                width: 2.5,
-              ),
-              boxShadow: widget.playing
-                  ? [
-                      BoxShadow(
-                        color: widget.glowColor.withAlpha(150 + (strength * 75).round()),
-                        blurRadius: 15 + strength * 11,
-                        spreadRadius: 2 + strength * 2,
-                      ),
-                      BoxShadow(
-                        color: widget.glowColor.withAlpha(95 + (strength * 75).round()),
-                        blurRadius: 27 + strength * 12,
-                        spreadRadius: 4 + strength * 2,
-                      ),
-                    ]
-                  : [
-                      BoxShadow(
-                        color: widget.glowColor.withAlpha(28),
-                        blurRadius: 5,
-                        spreadRadius: 0.5,
-                      ),
-                    ],
-            ),
-            child: ClipOval(
-              child: SizedBox(
-                width: 48,
-                height: 48,
-                child: Center(child: widget.child),
-              ),
-            ),
+    return AnimatedContainer(
+      duration: const Duration(milliseconds: 220),
+      curve: Curves.easeOut,
+      width: 52,
+      height: 52,
+      padding: const EdgeInsets.all(2),
+      decoration: BoxDecoration(
+        shape: BoxShape.circle,
+        color: Colors.white,
+        border: Border.all(color: ringColor, width: 1.4),
+        boxShadow: [
+          BoxShadow(
+            color: glowColor.withAlpha(playing ? 72 : 20),
+            blurRadius: playing ? 9 : 3,
+            spreadRadius: playing ? 0.7 : 0,
           ),
-        );
-      },
+        ],
+      ),
+      child: ClipOval(
+        child: SizedBox(width: 46, height: 46, child: Center(child: child)),
+      ),
     );
   }
 }
@@ -4263,6 +4327,8 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
   final playbackPosition = ValueNotifier<Duration>(Duration.zero);
   final playbackDuration = ValueNotifier<Duration>(Duration.zero);
   String? activePlaybackId;
+  double playbackRate = 1.0;
+  final Map<String, Future<AudioWaveData?>> waveformCache = {};
   Map<String, String?>? theirs;
   Map<String, dynamic>? replying;
   Timer? clock;
@@ -4474,10 +4540,151 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
     return Text(face(clip), style: TextStyle(fontSize: size * 0.75));
   }
 
-  Future<void> playBytes(String id, List<int> bytes, String ext) async {
+  Future<AudioWaveData?> waveformForMessage(
+      String id, Map<String, dynamic> message) {
+    return waveformCache.putIfAbsent(id, () => extractAudioWaveform(id, message));
+  }
+
+  Future<AudioWaveData?> extractAudioWaveform(
+      String id, Map<String, dynamic> message) async {
+    try {
+      final clip = message['clip'] as String?;
+      final blob = message['audio'] as Blob?;
+      late Uint8List bytes;
+      late String extension;
+
+      if (blob != null) {
+        bytes = blob.bytes;
+        extension = '${message['ext'] ?? 'm4a'}';
+      } else if (clip != null && clip.startsWith('clips/')) {
+        final data = await rootBundle.load(clip);
+        bytes = data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes);
+        extension = clip.substring(clip.lastIndexOf('.') + 1);
+      } else if (clip != null) {
+        bytes = Sfx.wav(clip);
+        extension = 'wav';
+      } else {
+        return null;
+      }
+
+      extension = extension.toLowerCase().replaceFirst('.', '');
+      if (extension == 'mpeg') extension = 'mp3';
+      if (!RegExp(r'^[a-z0-9]{2,5}$').hasMatch(extension)) extension = 'm4a';
+
+      final directory = await getTemporaryDirectory();
+      final safeId = id.replaceAll(RegExp(r'[^A-Za-z0-9_-]'), '_');
+      final audioFile = File('${directory.path}/walak_audio_$safeId.$extension');
+      if (!await audioFile.exists() || await audioFile.length() != bytes.length) {
+        await audioFile.writeAsBytes(bytes, flush: true);
+      }
+
+      final waveFile = File('${directory.path}/walak_wave_$safeId.wave');
+      jw.Waveform? waveform;
+      if (await waveFile.exists()) {
+        try {
+          waveform = await jw.JustWaveform.parse(waveFile);
+        } catch (_) {
+          await waveFile.delete();
+        }
+      }
+      if (waveform == null) {
+        await for (final progress in jw.JustWaveform.extract(
+          audioInFile: audioFile,
+          waveOutFile: waveFile,
+          zoom: const jw.WaveformZoom.pixelsPerSecond(36),
+        )) {
+          if (progress.waveform != null) waveform = progress.waveform;
+        }
+      }
+
+      final completedWaveform = waveform;
+      if (completedWaveform == null || completedWaveform.length == 0) return null;
+
+      final divisor = completedWaveform.flags == 0 ? 32768.0 : 128.0;
+      double amplitudeAt(int index) => math.max(
+            completedWaveform.getPixelMin(index).abs(),
+            completedWaveform.getPixelMax(index).abs(),
+          ).toDouble() / divisor;
+
+      var globalPeak = 0.0;
+      for (var i = 0; i < completedWaveform.length; i++) {
+        globalPeak = math.max(globalPeak, amplitudeAt(i)).toDouble();
+      }
+      if (globalPeak <= 0) globalPeak = 1;
+
+      const barCount = 48;
+      final peaks = <double>[];
+      for (var i = 0; i < barCount; i++) {
+        final start = (i * completedWaveform.length / barCount).floor();
+        final end = math.max(
+          start + 1,
+          ((i + 1) * completedWaveform.length / barCount).ceil(),
+        ).clamp(0, completedWaveform.length).toInt();
+        var localPeak = 0.0;
+        for (var j = start; j < end; j++) {
+          localPeak = math.max(localPeak, amplitudeAt(j)).toDouble();
+        }
+        final normalized = (localPeak / globalPeak).clamp(0.0, 1.0).toDouble();
+        peaks.add(math.pow(normalized, 0.72).toDouble().clamp(0.035, 1.0).toDouble());
+      }
+
+      return AudioWaveData(peaks: peaks, duration: completedWaveform.duration);
+    } catch (error) {
+      debugPrint('Audio waveform extraction failed for $id: $error');
+      waveformCache.remove(id);
+      return null;
+    }
+  }
+
+  Future<void> cyclePlaybackRate() async {
+    const rates = <double>[1.0, 1.25, 1.5, 2.0];
+    final currentIndex = rates.indexOf(playbackRate);
+    final nextRate = rates[(currentIndex + 1) % rates.length];
+    if (mounted) setState(() => playbackRate = nextRate);
+    if (activePlaybackId != null) {
+      try {
+        await player.setPlaybackRate(nextRate);
+      } catch (_) {}
+    }
+  }
+
+  Future<void> toggleAudioMessage(String id, Map<String, dynamic> message) async {
+    final clip = message['clip'] as String?;
+    final audio = message['audio'] as Blob?;
+    if (clip == 'custom' && audio != null) {
+      return playBytes(id, audio.bytes, '${message['ext'] ?? 'm4a'}');
+    }
+    if (clip != null) return playClip(id, clip);
+    if (audio != null) return play(id, audio);
+  }
+
+  Future<void> seekAudioMessage(
+      String id, Map<String, dynamic> message, Duration position) async {
+    try {
+      if (activePlaybackId == id) {
+        await player.seek(position);
+        return;
+      }
+      final clip = message['clip'] as String?;
+      final audio = message['audio'] as Blob?;
+      if (clip == 'custom' && audio != null) {
+        return playBytes(
+          id, audio.bytes, '${message['ext'] ?? 'm4a'}', position: position,
+        );
+      }
+      if (clip != null) return playClip(id, clip, position: position);
+      if (audio != null) return play(id, audio, position: position);
+    } catch (error) {
+      show('ما زبط التقديم للصوت: $error');
+    }
+  }
+
+  Future<void> playBytes(String id, List<int> bytes, String ext,
+      {Duration position = Duration.zero}) async {
     try {
       if (activePlaybackId == id && player.state == PlayerState.paused) {
         await player.resume();
+        await player.setPlaybackRate(playbackRate);
         if (mounted) setState(() => playing = id);
         return;
       }
@@ -4496,7 +4703,8 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
       if (!mounted) return;
       activePlaybackId = id;
       setState(() => playing = id);
-      await player.play(DeviceFileSource(file.path));
+      await player.play(DeviceFileSource(file.path), position: position);
+      await player.setPlaybackRate(playbackRate);
     } catch (e) {
       activePlaybackId = null;
       if (mounted) setState(() => playing = null);
@@ -4504,11 +4712,18 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
     }
   }
 
-  Future<void> playClip(String id, String clip) async {
-    if (!clip.startsWith('clips/')) return Sfx.play(clip);
+  Future<void> playClip(String id, String clip,
+      {Duration position = Duration.zero}) async {
+    if (!clip.startsWith('clips/')) {
+      return playBytes(id, Sfx.wav(clip), 'wav', position: position);
+    }
     final data = await rootBundle.load(clip);
-    await playBytes(id, data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes),
-        clip.substring(clip.lastIndexOf('.') + 1));
+    await playBytes(
+      id,
+      data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes),
+      clip.substring(clip.lastIndexOf('.') + 1),
+      position: position,
+    );
   }
 
   Future<void> sendPhoto(ImageSource source) async {
@@ -5193,10 +5408,12 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
     }
   }
 
-  Future<void> play(String id, Blob audio) async {
+  Future<void> play(String id, Blob audio,
+      {Duration position = Duration.zero}) async {
     try {
       if (activePlaybackId == id && player.state == PlayerState.paused) {
         await player.resume();
+        await player.setPlaybackRate(playbackRate);
         if (mounted) setState(() => playing = id);
         return;
       }
@@ -5215,7 +5432,8 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
       if (!mounted) return;
       activePlaybackId = id;
       setState(() => playing = id);
-      await player.play(DeviceFileSource(file.path));
+      await player.play(DeviceFileSource(file.path), position: position);
+      await player.setPlaybackRate(playbackRate);
     } catch (e) {
       activePlaybackId = null;
       if (mounted) setState(() => playing = null);
@@ -5421,98 +5639,82 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
                   else if (sticker != null)
                     stickerFace(sticker)
                   else if (clip != null || audio != null)
-                    InkWell(
-                      onTap: () {
-                        if (clip == 'custom') {
-                          playBytes(id, audio!.bytes, '${m['ext']}');
-                        } else if (clip != null) {
-                          playClip(id, clip);
-                        } else if (audio != null) {
-                          play(id, audio);
-                        }
-                      },
-                      borderRadius: BorderRadius.circular(16),
-                      child: Row(
-                        textDirection: TextDirection.ltr,
-                        mainAxisSize: MainAxisSize.max,
-                        crossAxisAlignment: CrossAxisAlignment.center,
-                        children: [
-                          AudioCoverPulse(
-                            playing: playing == id,
-                            ringColor: mine ? Colors.white : blue,
-                            glowColor: mine
-                                ? const Color(0xFFBCEBFF)
-                                : const Color(0xFF2589E8),
-                            child: clip != null && clip != 'custom'
-                                ? clipIcon(clip, 46)
-                                : clip == 'custom' && image != null
-                                    ? squarePicture(image, 46)
-                                    : Avatar(
-                                        Contact(
-                                          mine ? 'أنت' : widget.contact.name,
-                                          '',
-                                          '',
-                                          0,
-                                          mine ? blue : widget.contact.color,
-                                          false,
-                                          uid: mine ? me : widget.uid,
-                                        ),
-                                        radius: 23,
+                    Row(
+                      textDirection: TextDirection.ltr,
+                      mainAxisSize: MainAxisSize.max,
+                      crossAxisAlignment: CrossAxisAlignment.center,
+                      children: [
+                        AudioCoverPulse(
+                          playing: playing == id,
+                          ringColor: mine ? Colors.white : const Color(0xFF278FCF),
+                          glowColor: mine
+                              ? const Color(0xFFE9F7FF)
+                              : const Color(0xFF72BCEB),
+                          child: clip != null && clip != 'custom'
+                              ? clipIcon(clip, 44)
+                              : clip == 'custom' && image != null
+                                  ? squarePicture(image, 44)
+                                  : Avatar(
+                                      Contact(
+                                        mine ? 'أنت' : widget.contact.name,
+                                        '',
+                                        '',
+                                        0,
+                                        mine ? blue : widget.contact.color,
+                                        false,
+                                        uid: mine ? me : widget.uid,
                                       ),
-                          ),
-                          const SizedBox(width: 8),
-                          Container(
-                            width: 34,
-                            height: 34,
-                            decoration: BoxDecoration(
-                              shape: BoxShape.circle,
-                              color: mine ? Colors.white : blue,
-                            ),
-                            alignment: Alignment.center,
-                            child: Icon(
-                              playing == id
-                                  ? Icons.pause_rounded
-                                  : Icons.play_arrow_rounded,
-                              size: 23,
-                              color: mine ? blue : Colors.white,
-                            ),
-                          ),
-                          const SizedBox(width: 10),
-                          Expanded(
-                            child: Column(
-                              mainAxisSize: MainAxisSize.min,
-                              crossAxisAlignment: CrossAxisAlignment.stretch,
-                              children: [
-                                if (clip != null)
-                                  Padding(
-                                    padding: const EdgeInsets.only(bottom: 3),
-                                    child: Text(
-                                      clip == 'custom' ? '${m['title']}' : clipName(clip),
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      textDirection: TextDirection.rtl,
-                                      style: TextStyle(
-                                        fontSize: 12,
-                                        fontWeight: FontWeight.w700,
-                                        color: color,
-                                      ),
+                                      radius: 22,
                                     ),
-                                  ),
-                                AudioWaveformProgress(
-                                  active: activePlaybackId == id,
-                                  position: playbackPosition,
-                                  duration: playbackDuration,
-                                  fallbackSeconds: secs,
-                                  playedColor: mine ? Colors.white : blue,
-                                  unplayedColor: mine
-                                      ? const Color(0xFFB7E4FF)
-                                      : const Color(0xFFB8C2CC),
+                        ),
+                        const SizedBox(width: 8),
+                        Material(
+                          color: mine ? const Color(0xFFF4FAFF) : blue,
+                          shape: const CircleBorder(),
+                          child: InkWell(
+                            customBorder: const CircleBorder(),
+                            onTap: () => toggleAudioMessage(id, m),
+                            child: SizedBox(
+                              width: 38,
+                              height: 38,
+                              child: Center(
+                                child: Icon(
+                                  playing == id
+                                      ? Icons.pause_rounded
+                                      : Icons.play_arrow_rounded,
+                                  size: 25,
+                                  color: mine ? blue : Colors.white,
                                 ),
-                              ],
+                              ),
                             ),
                           ),
-                        ],
-                      ),
+                        ),
+                        const SizedBox(width: 9),
+                        Expanded(
+                          child: FutureBuilder<AudioWaveData?>(
+                            future: waveformForMessage(id, m),
+                            builder: (context, snapshot) => AudioWaveformProgress(
+                              data: snapshot.data,
+                              active: activePlaybackId == id,
+                              position: playbackPosition,
+                              duration: playbackDuration,
+                              fallbackSeconds: secs,
+                              playedColor: mine
+                                  ? const Color(0xFFF7FCFF)
+                                  : const Color(0xFF168BD6),
+                              unplayedColor: mine
+                                  ? const Color(0xFFAEDCF8)
+                                  : const Color(0xFFC9D3DC),
+                              timeColor: mine
+                                  ? const Color(0xFFD9EFFB)
+                                  : const Color(0xFF8493A1),
+                              onSeek: (position) => seekAudioMessage(id, m, position),
+                              playbackRate: playbackRate,
+                              onRateTap: cyclePlaybackRate,
+                            ),
+                          ),
+                        ),
+                      ],
                     )
                   else
                     Text('${m['text']}', style: TextStyle(fontSize: 16, color: color)),
@@ -5735,7 +5937,7 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
                       return false;
                     }
                     return from == null || at == null || at.compareTo(from) > 0;
-                  });
+                  }).toList();
                   if (snap.hasData && docs.isEmpty && wanted.isNotEmpty) {
                     return const Center(child: Text('ما لقيت إشي 🔍'));
                   }
@@ -5745,12 +5947,18 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
                             textAlign: TextAlign.center,
                             style: TextStyle(fontSize: 18, color: grey)));
                   }
-                  return ListView(
+                  return ListView.builder(
                     reverse: true,
                     padding: const EdgeInsets.all(14),
-                    children: [
-                      for (final d in docs) bubble(d.id, d.data(), d.metadata.hasPendingWrites)
-                    ],
+                    itemCount: docs.length,
+                    itemBuilder: (context, index) {
+                      final d = docs[index];
+                      return bubble(
+                        d.id,
+                        d.data(),
+                        d.metadata.hasPendingWrites,
+                      );
+                    },
                   );
                 },
               ),
