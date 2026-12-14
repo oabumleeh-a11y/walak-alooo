@@ -421,21 +421,29 @@ void burst(BuildContext context, String emoji) {
 }
 
 
-class AudioProgressLine extends StatelessWidget {
-  const AudioProgressLine({
+class AudioWaveformProgress extends StatelessWidget {
+  const AudioWaveformProgress({
     super.key,
-    required this.color,
     required this.active,
     required this.position,
     required this.duration,
     required this.fallbackSeconds,
+    required this.playedColor,
+    required this.unplayedColor,
   });
 
-  final Color color;
   final bool active;
   final ValueNotifier<Duration> position;
   final ValueNotifier<Duration> duration;
   final int fallbackSeconds;
+  final Color playedColor;
+  final Color unplayedColor;
+
+  static const heights = <double>[
+    0.20, 0.34, 0.56, 0.40, 0.72, 0.52, 0.30, 0.62, 0.86,
+    0.58, 0.36, 0.68, 0.92, 0.62, 0.44, 0.76, 0.50, 0.30,
+    0.58, 0.82, 0.54, 0.36, 0.66, 0.46, 0.24, 0.40, 0.18,
+  ];
 
   static String formatTime(Duration value) {
     final seconds = value.inSeconds;
@@ -443,60 +451,59 @@ class AudioProgressLine extends StatelessWidget {
         '${(seconds % 60).toString().padLeft(2, '0')}';
   }
 
-  Widget line(Duration actualDuration, Duration actualPosition) {
-    final total = actualDuration > Duration.zero
-        ? actualDuration
+  Widget buildWave(Duration total, Duration current) {
+    final safeTotal = total > Duration.zero
+        ? total
         : Duration(seconds: fallbackSeconds);
-    final current = active ? actualPosition : Duration.zero;
-    final safeCurrent = current > total ? total : current;
-    final remaining = total - safeCurrent;
-    final progress = active && total > Duration.zero
-        ? (safeCurrent.inMilliseconds / total.inMilliseconds)
-            .clamp(0.0, 1.0)
-            .toDouble()
+    final safeCurrent = current > safeTotal ? safeTotal : current;
+    final progress = active && safeTotal > Duration.zero
+        ? (safeCurrent.inMilliseconds / safeTotal.inMilliseconds).clamp(0.0, 1.0)
         : 0.0;
+    final playedBars = (progress * heights.length).floor();
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       mainAxisSize: MainAxisSize.min,
       children: [
-        ClipRRect(
-          borderRadius: BorderRadius.circular(20),
-          child: SizedBox(
-            height: 5,
-            child: Stack(
-              children: [
-                Positioned.fill(
-                  child: ColoredBox(color: color.withAlpha(72)),
-                ),
-                Align(
-                  alignment: AlignmentDirectional.centerStart,
-                  child: FractionallySizedBox(
-                    widthFactor: progress,
-                    child: SizedBox.expand(
-                      child: ColoredBox(color: color),
-                    ),
+        SizedBox(
+          height: 28,
+          child: Row(
+            mainAxisSize: MainAxisSize.max,
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            crossAxisAlignment: CrossAxisAlignment.center,
+            children: [
+              for (var i = 0; i < heights.length; i++)
+                Container(
+                  width: 2.4,
+                  height: 5 + heights[i] * 20,
+                  decoration: BoxDecoration(
+                    color: i < playedBars ? playedColor : unplayedColor,
+                    borderRadius: BorderRadius.circular(5),
                   ),
                 ),
-              ],
-            ),
+            ],
           ),
         ),
-        const SizedBox(height: 5),
+        const SizedBox(height: 3),
         Row(
+          textDirection: TextDirection.ltr,
           mainAxisAlignment: MainAxisAlignment.spaceBetween,
           children: [
             Text(
               formatTime(safeCurrent),
               style: TextStyle(
-                fontSize: 11,
-                color: color.withAlpha(220),
+                fontSize: 10,
+                color: unplayedColor.withAlpha(240),
                 fontFeatures: const [ui.FontFeature.tabularFigures()],
               ),
             ),
             Text(
-              'المتبقي ${formatTime(remaining)}',
-              style: TextStyle(fontSize: 11, color: color.withAlpha(220)),
+              formatTime(safeTotal),
+              style: TextStyle(
+                fontSize: 10,
+                color: unplayedColor.withAlpha(240),
+                fontFeatures: const [ui.FontFeature.tabularFigures()],
+              ),
             ),
           ],
         ),
@@ -507,23 +514,31 @@ class AudioProgressLine extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     if (!active) {
-      return line(Duration(seconds: fallbackSeconds), Duration.zero);
+      return buildWave(Duration(seconds: fallbackSeconds), Duration.zero);
     }
     return ValueListenableBuilder<Duration>(
       valueListenable: duration,
-      builder: (context, actualDuration, _) =>
+      builder: (context, total, _) =>
           ValueListenableBuilder<Duration>(
         valueListenable: position,
-        builder: (context, actualPosition, _) => line(actualDuration, actualPosition),
+        builder: (context, current, _) => buildWave(total, current),
       ),
     );
   }
 }
 
 class AudioCoverPulse extends StatefulWidget {
-  const AudioCoverPulse({super.key, required this.playing, required this.child});
+  const AudioCoverPulse({
+    super.key,
+    required this.playing,
+    required this.child,
+    required this.ringColor,
+    required this.glowColor,
+  });
   final bool playing;
   final Widget child;
+  final Color ringColor;
+  final Color glowColor;
 
   @override
   State<AudioCoverPulse> createState() => _AudioCoverPulseState();
@@ -566,44 +581,43 @@ class _AudioCoverPulseState extends State<AudioCoverPulse>
       builder: (context, _) {
         final strength = widget.playing ? pulse.value : 0.0;
         return Transform.scale(
-          scale: 1.0 + strength * 0.015,
+          scale: 1.0 + strength * 0.012,
           child: Container(
-            width: 66,
-            height: 66,
+            width: 56,
+            height: 56,
             alignment: Alignment.center,
             decoration: BoxDecoration(
               shape: BoxShape.circle,
               color: Colors.white,
               border: Border.all(
-                color: blue.withAlpha(widget.playing ? 255 : 115),
+                color: widget.ringColor,
                 width: 2.5,
               ),
               boxShadow: widget.playing
                   ? [
                       BoxShadow(
-                        color: blue.withAlpha(145 + (strength * 65).round()),
-                        blurRadius: 16 + strength * 12,
+                        color: widget.glowColor.withAlpha(150 + (strength * 75).round()),
+                        blurRadius: 15 + strength * 11,
                         spreadRadius: 2 + strength * 2,
                       ),
                       BoxShadow(
-                        color: const Color(0xFF72C8FF)
-                            .withAlpha(105 + (strength * 65).round()),
-                        blurRadius: 28 + strength * 10,
+                        color: widget.glowColor.withAlpha(95 + (strength * 75).round()),
+                        blurRadius: 27 + strength * 12,
                         spreadRadius: 4 + strength * 2,
                       ),
                     ]
                   : [
                       BoxShadow(
-                        color: blue.withAlpha(24),
+                        color: widget.glowColor.withAlpha(28),
                         blurRadius: 5,
-                        spreadRadius: 1,
+                        spreadRadius: 0.5,
                       ),
                     ],
             ),
             child: ClipOval(
               child: SizedBox(
-                width: 56,
-                height: 56,
+                width: 48,
+                height: 48,
                 child: Center(child: widget.child),
               ),
             ),
@@ -5417,16 +5431,22 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
                           play(id, audio);
                         }
                       },
-                      borderRadius: BorderRadius.circular(18),
+                      borderRadius: BorderRadius.circular(16),
                       child: Row(
+                        textDirection: TextDirection.ltr,
                         mainAxisSize: MainAxisSize.max,
+                        crossAxisAlignment: CrossAxisAlignment.center,
                         children: [
                           AudioCoverPulse(
                             playing: playing == id,
+                            ringColor: mine ? Colors.white : blue,
+                            glowColor: mine
+                                ? const Color(0xFFBCEBFF)
+                                : const Color(0xFF2589E8),
                             child: clip != null && clip != 'custom'
-                                ? clipIcon(clip, 54)
+                                ? clipIcon(clip, 46)
                                 : clip == 'custom' && image != null
-                                    ? squarePicture(image, 54)
+                                    ? squarePicture(image, 46)
                                     : Avatar(
                                         Contact(
                                           mine ? 'أنت' : widget.contact.name,
@@ -5437,45 +5457,59 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
                                           false,
                                           uid: mine ? me : widget.uid,
                                         ),
-                                        radius: 28,
+                                        radius: 23,
                                       ),
                           ),
-                          const SizedBox(width: 12),
+                          const SizedBox(width: 8),
+                          Container(
+                            width: 34,
+                            height: 34,
+                            decoration: BoxDecoration(
+                              shape: BoxShape.circle,
+                              color: mine ? Colors.white : blue,
+                            ),
+                            alignment: Alignment.center,
+                            child: Icon(
+                              playing == id
+                                  ? Icons.pause_rounded
+                                  : Icons.play_arrow_rounded,
+                              size: 23,
+                              color: mine ? blue : Colors.white,
+                            ),
+                          ),
+                          const SizedBox(width: 10),
                           Expanded(
                             child: Column(
                               mainAxisSize: MainAxisSize.min,
-                              crossAxisAlignment: CrossAxisAlignment.start,
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
                               children: [
-                                Text(
-                                  clip == null
-                                      ? 'رسالة صوتية'
-                                      : (clip == 'custom' ? '${m['title']}' : clipName(clip)),
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: TextStyle(
-                                    fontSize: 14,
-                                    fontWeight: FontWeight.w700,
-                                    color: color,
+                                if (clip != null)
+                                  Padding(
+                                    padding: const EdgeInsets.only(bottom: 3),
+                                    child: Text(
+                                      clip == 'custom' ? '${m['title']}' : clipName(clip),
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      textDirection: TextDirection.rtl,
+                                      style: TextStyle(
+                                        fontSize: 12,
+                                        fontWeight: FontWeight.w700,
+                                        color: color,
+                                      ),
+                                    ),
                                   ),
-                                ),
-                                const SizedBox(height: 8),
-                                AudioProgressLine(
-                                  color: color,
+                                AudioWaveformProgress(
                                   active: activePlaybackId == id,
                                   position: playbackPosition,
                                   duration: playbackDuration,
                                   fallbackSeconds: secs,
+                                  playedColor: mine ? Colors.white : blue,
+                                  unplayedColor: mine
+                                      ? const Color(0xFFB7E4FF)
+                                      : const Color(0xFFB8C2CC),
                                 ),
                               ],
                             ),
-                          ),
-                          const SizedBox(width: 10),
-                          Icon(
-                            playing == id
-                                ? Icons.pause_circle_filled_rounded
-                                : Icons.play_circle_filled_rounded,
-                            size: 39,
-                            color: color,
                           ),
                         ],
                       ),
