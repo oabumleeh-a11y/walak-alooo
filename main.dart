@@ -1745,36 +1745,58 @@ class Video {
   final Uint8List? thumb;
 }
 
-// Shrinks a video on the phone before it is sent. A longer one is trimmed first.
-// Returns null if the person backs out of trimming.
+// Shrinks a video on the phone before it is sent.
+// Longer videos open a trim screen where both the start and end can be adjusted.
+// The selected part can never exceed the requested limit.
+class VideoSegment {
+  const VideoSegment(this.startMs, this.endMs);
+  final int startMs;
+  final int endMs;
+}
+
 Future<Video?> prepareVideo(BuildContext context, String path, int seconds) async {
   var info = await native.invokeMapMethod<String, dynamic>('info', {'path': path, 'at': 0});
   final length = (info?['ms'] as int?) ?? 0;
-  int? start;
-  // Phones often record a fraction over the limit.
-  if (length > seconds * 1000 + 1500) {
+  int? trimStart;
+  int? trimEnd;
+
+  if (length > seconds * 1000) {
     if (!context.mounted) return null;
-    start = await Navigator.push<int>(
-        context, MaterialPageRoute(builder: (_) => TrimPage(File(path), seconds)));
-    if (start == null) return null;
-    info = await native.invokeMapMethod<String, dynamic>('info', {'path': path, 'at': start});
+    final segment = await Navigator.push<VideoSegment>(
+      context,
+      MaterialPageRoute(builder: (_) => TrimPage(File(path), seconds)),
+    );
+    if (segment == null) return null;
+    trimStart = segment.startMs;
+    trimEnd = segment.endMs;
+    if (trimEnd <= trimStart || trimEnd - trimStart > seconds * 1000) {
+      throw 'اختَر جزءًا لا يتجاوز ' + seconds.toString() + ' ثانية.';
+    }
+    info = await native.invokeMapMethod<String, dynamic>(
+      'info',
+      {'path': path, 'at': trimStart},
+    );
   }
+
   final dir = await getTemporaryDirectory();
-  var ready = '${dir.path}/small_${DateTime.now().millisecondsSinceEpoch}.mp4';
+  var ready = dir.path + '/small_' + DateTime.now().millisecondsSinceEpoch.toString() + '.mp4';
   try {
     await native.invokeMethod('compress', {
       'input': path,
       'output': ready,
-      if (start != null) 'start': start,
-      if (start != null) 'end': start + seconds * 1000,
+      if (trimStart != null) 'start': trimStart,
+      if (trimEnd != null) 'end': trimEnd,
     });
-    // A clip that was already small can come out bigger.
-    if (start == null && await File(ready).length() > await File(path).length()) ready = path;
+    if (trimStart == null && await File(ready).length() > await File(path).length()) {
+      ready = path;
+    }
   } catch (_) {
-    if (start != null) throw 'ما قدرت أقص هالفيديو، جرّب غيره 😕';
+    if (trimStart != null) throw 'ما قدرت أقص هالفيديو، جرّب غيره 😕';
     ready = path;
   }
-  if (await File(ready).length() > maxVideo) throw 'الفيديو تقيل كتير، قصّره شوي ✂️';
+  if (await File(ready).length() > maxVideo) {
+    throw 'الفيديو تقيل كتير، قصّره شوي ✂️';
+  }
   return Video(await File(ready).readAsBytes(), info?['thumb'] as Uint8List?);
 }
 
@@ -1789,15 +1811,17 @@ class TrimPage extends StatefulWidget {
 
 class _TrimPageState extends State<TrimPage> {
   late final VideoPlayerController video = VideoPlayerController.file(widget.file);
-  double start = 0;
+  double totalMs = 1;
+  double startMs = 0;
+  double endMs = 1;
 
-  int get window => widget.seconds * 1000;
+  double get maxWindowMs => widget.seconds * 1000.0;
 
-  // Keeps playing inside the chosen part only.
   void loop() {
+    if (!video.value.isInitialized || !video.value.isPlaying) return;
     final at = video.value.position.inMilliseconds;
-    if (video.value.isPlaying && at > start + window) {
-      video.seekTo(Duration(milliseconds: start.round()));
+    if (at >= endMs.round()) {
+      unawaited(video.seekTo(Duration(milliseconds: startMs.round())));
     }
   }
 
@@ -1807,8 +1831,13 @@ class _TrimPageState extends State<TrimPage> {
     video.addListener(loop);
     video.initialize().then((_) {
       if (!mounted) return;
-      setState(() {});
-      video.setLooping(true);
+      final duration = video.value.duration.inMilliseconds.toDouble();
+      setState(() {
+        totalMs = math.max(1.0, duration);
+        startMs = 0;
+        endMs = math.min(totalMs, maxWindowMs);
+      });
+      video.setLooping(false);
       video.play();
     }).catchError((_) {});
   }
@@ -1821,21 +1850,66 @@ class _TrimPageState extends State<TrimPage> {
   }
 
   String clock(num ms) {
-    final total = ms ~/ 1000;
-    return '${total ~/ 60}:${(total % 60).toString().padLeft(2, '0')}';
+    final total = (ms / 1000).floor();
+    final minutes = total ~/ 60;
+    final seconds = total % 60;
+    final tenths = ((ms % 1000) / 100).floor();
+    return minutes.toString().padLeft(2, '0') + ':' +
+        seconds.toString().padLeft(2, '0') + '.' + tenths.toString();
+  }
+
+  void changeRange(RangeValues values) {
+    final oldStart = startMs;
+    final oldEnd = endMs;
+    var nextStart = values.start;
+    var nextEnd = values.end;
+
+    if (nextEnd - nextStart > maxWindowMs) {
+      final startMoved = (nextStart - oldStart).abs() > (nextEnd - oldEnd).abs();
+      if (startMoved) {
+        nextStart = nextEnd - maxWindowMs;
+      } else {
+        nextEnd = nextStart + maxWindowMs;
+      }
+    }
+
+    if (nextEnd - nextStart < 1000) {
+      if ((nextStart - oldStart).abs() > (nextEnd - oldEnd).abs()) {
+        nextStart = nextEnd - 1000;
+      } else {
+        nextEnd = nextStart + 1000;
+      }
+    }
+
+    nextStart = nextStart.clamp(0.0, math.max(0.0, totalMs - 1000.0)).toDouble();
+    nextEnd = nextEnd.clamp(nextStart + 1000.0, totalMs).toDouble();
+    if (nextEnd - nextStart > maxWindowMs) {
+      nextStart = nextEnd - maxWindowMs;
+    }
+
+    setState(() {
+      startMs = nextStart;
+      endMs = nextEnd;
+    });
+    unawaited(video.seekTo(Duration(milliseconds: startMs.round())));
+    if (!video.value.isPlaying) unawaited(video.play());
   }
 
   @override
   Widget build(BuildContext context) {
     final ready = video.value.isInitialized;
-    final most =
-        ready ? math.max(0, video.value.duration.inMilliseconds - window).toDouble() : 0.0;
+    final boundedStart = startMs.clamp(0.0, totalMs).toDouble();
+    final boundedEnd = endMs.clamp(boundedStart + 1.0, totalMs).toDouble();
+    final selectedMs = boundedEnd - boundedStart;
+    final divisions = math.max(1, (totalMs / 250).round());
+
     return Scaffold(
       backgroundColor: Colors.black,
       appBar: AppBar(
         backgroundColor: Colors.black,
         foregroundColor: Colors.white,
-        title: Text('قص ${widget.seconds} ثانية ✂️'),
+        title: Text('تحديد المقطع • اختر البداية والنهاية (حد أقصى ' +
+            widget.seconds.toString() + ' ثانية)'),
       ),
       body: SafeArea(
         child: Column(
@@ -1843,33 +1917,72 @@ class _TrimPageState extends State<TrimPage> {
             Expanded(
               child: Center(
                 child: ready
-                    ? AspectRatio(
-                        aspectRatio: video.value.aspectRatio, child: VideoPlayer(video))
+                    ? AspectRatio(aspectRatio: video.value.aspectRatio, child: VideoPlayer(video))
                     : const CircularProgressIndicator(color: Colors.white),
               ),
             ),
-            Text('من ${clock(start)} إلى ${clock(start + window)}',
-                style: const TextStyle(color: Colors.white, fontSize: 18)),
-            // Time runs left to right.
-            Directionality(
-              textDirection: TextDirection.ltr,
-              child: Slider(
-                value: math.min(start, most),
-                max: math.max(most, 1.0),
-                onChanged: ready
-                    ? (v) {
-                        setState(() => start = math.min(v, most));
-                        video.seekTo(Duration(milliseconds: start.round()));
-                      }
-                    : null,
+            if (ready)
+              IconButton(
+                tooltip: video.value.isPlaying ? 'إيقاف المعاينة' : 'تشغيل المعاينة',
+                onPressed: () async {
+                  if (video.value.isPlaying) {
+                    await video.pause();
+                  } else {
+                    await video.play();
+                  }
+                  if (mounted) setState(() {});
+                },
+                iconSize: 34,
+                color: Colors.white,
+                icon: Icon(video.value.isPlaying ? Icons.pause_circle : Icons.play_circle),
+              ),
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 8),
+              child: Column(
+                children: [
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      Text('البداية: ' + clock(boundedStart),
+                          style: const TextStyle(color: Colors.white, fontSize: 14)),
+                      Text('النهاية: ' + clock(boundedEnd),
+                          style: const TextStyle(color: Colors.white, fontSize: 14)),
+                    ],
+                  ),
+                  const SizedBox(height: 5),
+                  Text(
+                    'المدة المختارة: ' + (selectedMs / 1000).toStringAsFixed(1) + ' ثانية',
+                    style: const TextStyle(color: Colors.white70, fontSize: 13),
+                  ),
+                  Directionality(
+                    textDirection: TextDirection.ltr,
+                    child: RangeSlider(
+                      values: RangeValues(boundedStart, boundedEnd),
+                      min: 0,
+                      max: math.max(totalMs, 2.0),
+                      divisions: divisions,
+                      labels: RangeLabels(clock(boundedStart), clock(boundedEnd)),
+                      activeColor: blue,
+                      inactiveColor: Colors.white30,
+                      onChanged: ready ? changeRange : null,
+                    ),
+                  ),
+                  const Text('حرّك المؤشرين لاختيار بداية ونهاية المقطع.',
+                      style: TextStyle(color: Colors.white70, fontSize: 12)),
+                ],
               ),
             ),
             Padding(
               padding: const EdgeInsets.all(16),
               child: FilledButton.icon(
-                onPressed: ready ? () => Navigator.pop(context, start.round()) : null,
+                onPressed: ready && selectedMs <= maxWindowMs
+                    ? () => Navigator.pop(
+                          context,
+                          VideoSegment(boundedStart.round(), boundedEnd.round()),
+                        )
+                    : null,
                 icon: const Icon(Icons.content_cut),
-                label: const Text('قص وكمّل'),
+                label: const Text('قصّ الجزء المحدد'),
               ),
             ),
           ],
@@ -3373,7 +3486,13 @@ class _ChatsPageState extends State<ChatsPage> {
     final status = data['status'];
     final unread = (data['unread'] as num?)?.toInt() ?? 0;
 
-    String subtitle = '${data['last'] ?? 'يلا احكيله الو 👋'}';
+    final lastText = data['last'];
+    final senderPrefix = data['lastFrom'] == null
+        ? ''
+        : (data['lastFrom'] == me ? 'أنت: ' : name + ': ');
+    String subtitle = lastText == null || '$lastText'.isEmpty
+        ? 'يلا احكيله الو 👋'
+        : senderPrefix + '$lastText';
     if (status == 'sent') subtitle = 'مستنيين حضرته يوافق ⏳';
     if (status == 'incoming') subtitle = 'بده يصير صاحبك 🤝';
     if (status == 'blocked') subtitle = 'محظور 🚫 (كبّس لتفك الحظر)';
@@ -3531,7 +3650,7 @@ class _ChatsPageState extends State<ChatsPage> {
                       child: Row(
                         mainAxisSize: MainAxisSize.min,
                         children: [
-                          const Icon(Icons.circle, size: 7, color: Color(0xFFDA5794)),
+                          const Icon(Icons.circle, size: 7, color: grey),
                           const SizedBox(width: 5),
                           Text(
                             recentStatuses > 1
@@ -3540,8 +3659,8 @@ class _ChatsPageState extends State<ChatsPage> {
                             style: const TextStyle(
                               fontSize: 11,
                               height: 1.1,
-                              color: Color(0xFFB34B83),
-                              fontWeight: FontWeight.w700,
+                              color: grey,
+                              fontWeight: FontWeight.w600,
                             ),
                           ),
                         ],
@@ -4558,6 +4677,8 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
   }
 
   String preview(Map<String, dynamic> m) {
+    if (m['deleted'] == true) return 'تمت إزالة الرسالة';
+    if (m['audioKind'] == 'clip' || m['clip'] != null) return '🎵 مقطع صوتي';
     if (m['audio'] != null) return '🎤 رسالة صوتية';
     if (m['sticker'] == 'custom_gif') return '🎞️ ملصق متحرك';
     if (m['sticker'] != null) return '🤪 ملصق';
@@ -4565,7 +4686,6 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
     if (m['kind'] == 'video') return '🎬 فيديو';
     if (m['file'] != null) return '📎 ${m['name']}';
     if (m['image'] != null) return '📷 صورة';
-    if (m['clip'] != null) return '🗣️ 😜';
     return '${m['text']}';
   }
 
@@ -5128,7 +5248,7 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
     );
   }
 
-  Future<void> sendOwnClip(Map<String, dynamic> data) => deliver('🗣️ 😜', {
+  Future<void> sendOwnClip(Map<String, dynamic> data) => deliver('🎵 مقطع صوتي', {
         'text': '',
         'clip': 'custom',
         'audioKind': 'clip',
@@ -5392,7 +5512,7 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
                       icon: const Icon(Icons.play_arrow, color: blue)),
                   onTap: () {
                     Navigator.pop(sheet);
-                    deliver('🗣️ 😜', {'text': '', 'clip': clip});
+                    deliver('🎵 مقطع صوتي', {'text': '', 'clip': clip});
                   },
                 ),
             ],
@@ -5518,33 +5638,66 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
     }
   }
 
-  Future<void> unsend(String id, {required bool wasRead}) async {
+  Future<void> unsend(
+    String id, {
+    required bool wasRead,
+    required Map<String, dynamic> message,
+  }) async {
     final last = latestDocs.isNotEmpty && latestDocs.first.id == id;
-    String? file;
-    for (final d in latestDocs) {
-      if (d.id == id) file = d.data()['file'] as String?;
-    }
+    final file = message['file'] as String?;
+
     try {
-      await messages.doc(id).delete();
+      await messages.doc(id).update({
+        'deleted': true,
+        'deletedBy': me,
+        'deletedAt': FieldValue.serverTimestamp(),
+        'text': 'تمت إزالة هذه الرسالة',
+        'clip': FieldValue.delete(),
+        'audio': FieldValue.delete(),
+        'audioKind': FieldValue.delete(),
+        'image': FieldValue.delete(),
+        'sticker': FieldValue.delete(),
+        'file': FieldValue.delete(),
+        'kind': FieldValue.delete(),
+        'name': FieldValue.delete(),
+        'size': FieldValue.delete(),
+        'thumb': FieldValue.delete(),
+        'secs': FieldValue.delete(),
+        'title': FieldValue.delete(),
+        'ext': FieldValue.delete(),
+        'reactions': FieldValue.delete(),
+        'reply': FieldValue.delete(),
+        'replyFrom': FieldValue.delete(),
+      });
     } on FirebaseException catch (error) {
-      return show('ما قدرت أحذف الرسالة لدى الجميع: ${error.code}');
+      final detail = error.code == 'permission-denied'
+          ? 'قواعد Firestore لا تسمح بتعديل الرسالة المحذوفة (' + error.code + ')'
+          : 'ما قدرت أزيل الرسالة لدى الجميع: ' + error.code;
+      return show(detail);
     }
+
     if (file != null) {
       try {
         await deleteParts(files.doc(file).collection('parts'));
-      } catch (_) {}
+      } catch (_) {
+        // The tombstone is already saved; media cleanup must not undo it.
+      }
     }
+
     try {
-      final note = {'last': '🚫 انحذفت رسالة', 'lastFrom': me};
-      if (last) await friendDoc(me, widget.uid).update(note);
       final recipient = friendDoc(widget.uid, me);
       final recipientData = (await recipient.get()).data();
       final unread = (recipientData?['unread'] as num?)?.toInt() ?? 0;
-      await recipient.update({
-        if (last) ...note,
-        if (!last) 'lastFrom': me,
-        if (!wasRead && unread > 0) 'unread': FieldValue.increment(-1),
-      });
+      final note = {'last': 'تمت إزالة الرسالة', 'lastFrom': me};
+      if (last) {
+        await friendDoc(me, widget.uid).update(note);
+        await recipient.update({
+          ...note,
+          if (!wasRead && unread > 0) 'unread': FieldValue.increment(-1),
+        });
+      } else if (!wasRead && unread > 0) {
+        await recipient.update({'unread': FieldValue.increment(-1)});
+      }
     } catch (_) {}
   }
 
@@ -5555,7 +5708,7 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
       'حذف لدى الجميع',
     );
     if (!confirmed || !mounted) return;
-    await unsend(id, wasRead: message['read'] == true);
+    await unsend(id, wasRead: message['read'] == true, message: message);
   }
 
   void options(String id, Map<String, dynamic> m) {
@@ -5651,6 +5804,7 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
 
   Widget bubble(String id, Map<String, dynamic> m, bool pending) {
     final mine = m['from'] == me;
+    final removed = m['deleted'] == true;
     final color = mine ? Colors.white : ink;
     final audio = m['audio'] as Blob?;
     final image = m['image'] as Blob?;
@@ -5673,6 +5827,7 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
       alignment: mine ? Alignment.centerLeft : Alignment.centerRight,
       child: GestureDetector(
         onLongPress: () {
+          if (removed) return;
           HapticFeedback.mediumImpact();
           options(id, m);
         },
@@ -5684,14 +5839,28 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
               margin: EdgeInsets.only(bottom: reactions.isEmpty && !mine ? 8 : 2),
               padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 11),
               decoration: BoxDecoration(
-                color: sticker != null ? Colors.transparent : (mine ? blue : Colors.white),
+                color: removed
+                    ? const Color(0xFFF0F2F5)
+                    : (sticker != null ? Colors.transparent : (mine ? blue : Colors.white)),
                 borderRadius: BorderRadius.circular(20),
               ),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  if (m['reply'] != null)
+                  if (removed)
+                    Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        const Icon(Icons.block_rounded, size: 16, color: grey),
+                        const SizedBox(width: 6),
+                        const Text(
+                          'تمت إزالة هذه الرسالة',
+                          style: TextStyle(color: grey, fontSize: 13, fontStyle: FontStyle.italic),
+                        ),
+                      ],
+                    )
+                  else if (m['reply'] != null)
                     Container(
                       margin: const EdgeInsets.only(bottom: 6),
                       padding: const EdgeInsetsDirectional.only(start: 8),
@@ -5705,9 +5874,9 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
                         style: TextStyle(fontSize: 13, color: color.withAlpha(190)),
                       ),
                     ),
-                  if (m['file'] != null)
+                  if (!removed && m['file'] != null)
                     bigBubble(m, color)
-                  else if (image != null && sticker == null && clip == null)
+                  else if (!removed && image != null && sticker == null && clip == null)
                     GestureDetector(
                       onTap: () => Navigator.push(
                         context,
@@ -5726,11 +5895,11 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
                         child: Image.memory(image.bytes, width: 240, gaplessPlayback: true),
                       ),
                     )
-                  else if (image != null && clip == null)
+                  else if (!removed && image != null && clip == null)
                     Image.memory(image.bytes, width: 150, gaplessPlayback: true)
-                  else if (sticker != null)
+                  else if (!removed && sticker != null)
                     stickerFace(sticker)
-                  else if (clip != null || audio != null)
+                  else if (!removed && (clip != null || audio != null))
                     Builder(
                       builder: (context) {
                         final isVoiceNote = audio != null &&
@@ -5838,17 +6007,17 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
                         );
                       },
                     )
-                  else
+                  else if (!removed)
                     Text('${m['text']}', style: TextStyle(fontSize: 16, color: color)),
                 ],
               ),
             ),
-            if (reactions.isNotEmpty)
+            if (!removed && reactions.isNotEmpty)
               Padding(
                 padding: EdgeInsets.only(bottom: mine ? 2 : 8),
                 child: Text(reactions, style: const TextStyle(fontSize: 18)),
               ),
-            if (mine)
+            if (mine && !removed)
               Padding(padding: const EdgeInsets.only(bottom: 8), child: ticks(m, pending)),
           ],
         ),
