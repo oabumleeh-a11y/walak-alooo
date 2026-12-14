@@ -3083,7 +3083,6 @@ Future<void> sendTo(String other, String summary, Map<String, dynamic> content) 
     'last': summary,
     'lastFrom': me,
     'lastAt': now,
-    'lastMessageId': messageRef.id,
   };
   final batch = db.batch();
   batch.set(messageRef, {...content, 'from': me, 'at': now});
@@ -3374,7 +3373,6 @@ class _ChatsPageState extends State<ChatsPage> {
       final previewUpdate = {
         'last': 'تم حذف رسالة',
         'lastFrom': FieldValue.delete(),
-        'lastMessageId': FieldValue.delete(),
       };
       await ownRef.update(previewUpdate);
       await friendDoc(uid, me).update(previewUpdate);
@@ -3415,7 +3413,6 @@ class _ChatsPageState extends State<ChatsPage> {
         'last': FieldValue.delete(),
         'lastFrom': FieldValue.delete(),
         'lastAt': FieldValue.delete(),
-        'lastMessageId': FieldValue.delete(),
         'unread': 0,
       });
     } on FirebaseException catch (e) {
@@ -3539,7 +3536,6 @@ class _ChatsPageState extends State<ChatsPage> {
     final expectedLastAt =
         (data['lastAt'] as Timestamp?)?.millisecondsSinceEpoch ?? 0;
     if (statusForRepair == 'friend' &&
-        data['lastMessageId'] == null &&
         expectedLast != null &&
         (expectedLast != 'تم حذف رسالة' || expectedSender != null)) {
       final repairKey =
@@ -4726,8 +4722,7 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
         await friendDoc(me, widget.uid).update({
           'last': '🚫 حذفت رسالة',
           'lastFrom': FieldValue.delete(),
-          'lastMessageId': FieldValue.delete(),
-        });
+          });
       } catch (_) {}
     }
   }
@@ -4805,7 +4800,6 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
         'last': FieldValue.delete(),
         'lastFrom': FieldValue.delete(),
         'lastAt': FieldValue.delete(),
-        'lastMessageId': FieldValue.delete(),
         'unread': 0,
       });
       if (mounted) setState(() => since = Timestamp.now());
@@ -5939,8 +5933,7 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
       'last': summary,
       'lastFrom': me,
       'lastAt': now,
-      'lastMessageId': messageRef.id,
-    };
+      };
     batch.set(messageRef, {
       ...content,
       'from': me,
@@ -6119,11 +6112,7 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
 
         bool pointsToDeletedMessage(Map<String, dynamic>? data) {
           if (data == null) return false;
-          final latestId = data['lastMessageId'];
-          if (latestId is String && latestId.isNotEmpty) {
-            return latestId == id;
-          }
-          // Compatibility for previews created before lastMessageId was introduced.
+          // Compare the preview timestamp and sender to avoid clearing a newer message.
           final latestAt = data['lastAt'] as Timestamp?;
           final deletedAt = message['at'] as Timestamp?;
           return latestAt != null &&
@@ -6135,8 +6124,7 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
         final previewUpdate = {
           'last': 'تم حذف رسالة',
           'lastFrom': FieldValue.delete(),
-          'lastMessageId': FieldValue.delete(),
-        };
+          };
         if (pointsToDeletedMessage(ownSnapshot.data())) {
           transaction.update(ownPreviewRef, previewUpdate);
         }
