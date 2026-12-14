@@ -3302,7 +3302,6 @@ class ChatsPage extends StatefulWidget {
 
 class _ChatsPageState extends State<ChatsPage> {
   final me = FirebaseAuth.instance.currentUser!.uid;
-  bool _hasServerFriendsSnapshot = false;
   late final friends = db
       .collection('users')
       .doc(me)
@@ -3497,12 +3496,6 @@ class _ChatsPageState extends State<ChatsPage> {
             builder: (context, snap) {
               if (snap.hasError) return Center(child: Text('خطأ: ${snap.error}'));
               if (!snap.hasData) return const Center(child: CircularProgressIndicator());
-              if (!snap.data!.metadata.isFromCache) {
-                _hasServerFriendsSnapshot = true;
-              }
-              if (!_hasServerFriendsSnapshot && snap.data!.metadata.isFromCache) {
-                return const Center(child: CircularProgressIndicator());
-              }
               int when(Map<String, dynamic> d) =>
                   (d['lastAt'] as Timestamp?)?.millisecondsSinceEpoch ??
                   (d.containsKey('lastAt') ? 1 << 52 : 0);
@@ -4556,8 +4549,8 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
   final Map<String, Future<AudioWaveData?>> waveformCache = {};
   final Set<String> hiddenMessageIds = {};
   final Set<String> optimisticDeletedMessageIds = {};
+  final Set<String> locallyDeletedMessageIds = {};
   bool hiddenMessagesReady = false;
-  bool hasServerMessagesSnapshot = false;
   File? hiddenMessagesFile;
   Map<String, String?>? theirs;
   Map<String, dynamic>? replying;
@@ -4590,10 +4583,16 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
     });
     reacting = messages.orderBy('at', descending: true).limit(100).snapshots().listen((snap) {
       var deletionChanged = false;
+      var locallyStoredNewDeletion = false;
       for (final d in snap.docs) {
         if (d.data()['deleted'] == true) {
           deletionChanged = optimisticDeletedMessageIds.add(d.id) || deletionChanged;
+          locallyStoredNewDeletion =
+              locallyDeletedMessageIds.add(d.id) || locallyStoredNewDeletion;
         }
+      }
+      if (locallyStoredNewDeletion && hiddenMessagesFile != null) {
+        unawaited(saveHiddenMessages());
       }
       final now = <String, String?>{
         for (final d in snap.docs)
@@ -4650,14 +4649,32 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
       if (await hiddenMessagesFile!.exists()) {
         final decoded = jsonDecode(await hiddenMessagesFile!.readAsString());
         if (decoded is List) {
+          // Backward compatibility with the previous hidden-only storage format.
           hiddenMessageIds
             ..clear()
             ..addAll(decoded.whereType<String>());
+        } else if (decoded is Map) {
+          final hidden = decoded['hidden'];
+          if (hidden is List) {
+            hiddenMessageIds
+              ..clear()
+              ..addAll(hidden.whereType<String>());
+          }
+          final deleted = decoded['deleted'];
+          if (deleted is List) {
+            locallyDeletedMessageIds
+              ..clear()
+              ..addAll(deleted.whereType<String>());
+            optimisticDeletedMessageIds.addAll(locallyDeletedMessageIds);
+          }
         }
       }
     } catch (error) {
       debugPrint('Could not load locally hidden messages: $error');
     } finally {
+      if (hiddenMessagesFile != null && locallyDeletedMessageIds.isNotEmpty) {
+        unawaited(saveHiddenMessages());
+      }
       if (mounted) setState(() => hiddenMessagesReady = true);
     }
   }
@@ -4666,7 +4683,10 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
     final file = hiddenMessagesFile;
     if (file == null) throw StateError('Hidden message storage is not ready');
     await file.writeAsString(
-      jsonEncode(hiddenMessageIds.toList()),
+      jsonEncode({
+        'hidden': hiddenMessageIds.toList(),
+        'deleted': locallyDeletedMessageIds.toList(),
+      }),
       flush: true,
     );
   }
@@ -6007,7 +6027,11 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
     final file = message['file'] as String?;
     final wasAlreadyMarkedDeleted = optimisticDeletedMessageIds.contains(id);
     if (mounted && !wasAlreadyMarkedDeleted) {
-      setState(() => optimisticDeletedMessageIds.add(id));
+      setState(() {
+        optimisticDeletedMessageIds.add(id);
+        locallyDeletedMessageIds.add(id);
+      });
+      if (hiddenMessagesFile != null) unawaited(saveHiddenMessages());
     }
 
     try {
@@ -6035,7 +6059,11 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
       });
     } on FirebaseException catch (error) {
       if (mounted && !wasAlreadyMarkedDeleted) {
-        setState(() => optimisticDeletedMessageIds.remove(id));
+        setState(() {
+          optimisticDeletedMessageIds.remove(id);
+          locallyDeletedMessageIds.remove(id);
+        });
+        if (hiddenMessagesFile != null) unawaited(saveHiddenMessages());
       }
       final detail = error.code == 'permission-denied'
           ? 'قواعد Firestore لا تسمح بتعديل الرسالة المحذوفة (' + error.code + ')'
@@ -6197,7 +6225,9 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
 
   Widget bubble(String id, Map<String, dynamic> m, bool pending) {
     final mine = m['from'] == me;
-    final removed = m['deleted'] == true || optimisticDeletedMessageIds.contains(id);
+    final removed = m['deleted'] == true ||
+        optimisticDeletedMessageIds.contains(id) ||
+        locallyDeletedMessageIds.contains(id);
     final color = mine ? Colors.white : ink;
     final audio = m['audio'] as Blob?;
     final image = m['image'] as Blob?;
@@ -6621,21 +6651,6 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
                   }
                   if (!hiddenMessagesReady || !snap.hasData) {
                     return const Center(child: CircularProgressIndicator());
-                  }
-                  if (!snap.data!.metadata.isFromCache) {
-                    hasServerMessagesSnapshot = true;
-                  }
-                  if (!hasServerMessagesSnapshot && snap.data!.metadata.isFromCache) {
-                    return const Center(
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          CircularProgressIndicator(strokeWidth: 2),
-                          SizedBox(height: 10),
-                          Text('نتحقق من آخر الرسائل...', style: TextStyle(color: grey)),
-                        ],
-                      ),
-                    );
                   }
                   final from = since;
                   final wanted = searching ? searchKey(query.text) : '';
