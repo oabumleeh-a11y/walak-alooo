@@ -4547,6 +4547,7 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
     super.initState();
     ChatRoom.open = widget.uid;
     WidgetsBinding.instance.addObserver(this);
+    clearNotification();
     inputFocus.addListener(handleInputFocus);
     unawaited(loadComposerPreferences());
     final ids = [me, widget.uid]..sort();
@@ -4742,7 +4743,19 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed) unawaited(markRead());
+    if (state == AppLifecycleState.resumed) {
+      clearNotification();
+      unawaited(markRead());
+    }
+  }
+
+  // Reading the chat takes its notification off the screen, however it was opened.
+  void clearNotification() {
+    unawaited(native
+        .invokeMethod<void>('clearNotification', {'sender': widget.uid})
+        .catchError((Object error) {
+      debugPrint('Could not clear the notification: $error');
+    }));
   }
 
   @override
