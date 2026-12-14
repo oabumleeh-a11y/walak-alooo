@@ -5210,6 +5210,48 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
     unawaited(saveComposerPreferences());
   }
 
+  void showStickerActions(
+    String key, {
+    QueryDocumentSnapshot<Map<String, dynamic>>? saved,
+  }) {
+    final isFavorite = favoriteStickerKeys.contains(key);
+    showModalBottomSheet<void>(
+      context: context,
+      builder: (sheet) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ListTile(
+              leading: Icon(
+                isFavorite ? Icons.star_rounded : Icons.star_border_rounded,
+                color: yellow,
+              ),
+              title: Text(isFavorite ? 'إزالة من المفضلة' : 'إضافة للمفضلة'),
+              onTap: () {
+                Navigator.pop(sheet);
+                toggleFavoriteSticker(key);
+              },
+            ),
+            if (saved != null)
+              ListTile(
+                leading: const Icon(Icons.tune_rounded, color: blue),
+                title: const Text('تعديل أو حذف الملصق'),
+                onTap: () {
+                  Navigator.pop(sheet);
+                  manage(saved);
+                },
+              ),
+            ListTile(
+              leading: const Icon(Icons.close_rounded, color: grey),
+              title: const Text('إلغاء'),
+              onTap: () => Navigator.pop(sheet),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   void toggleFavoriteSticker(String key) {
     setState(() {
       if (favoriteStickerKeys.contains(key)) {
@@ -5350,12 +5392,10 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
                     );
                   }
                 },
-                onLongPress: saved == null
-                    ? null
-                    : () {
-                        setState(() => composerPanelOpen = false);
-                        manage(saved);
-                      },
+                onLongPress: () {
+                  setState(() => composerPanelOpen = false);
+                  showStickerActions(key, saved: saved);
+                },
                 child: Padding(
                   padding: const EdgeInsets.all(6),
                   child: asset != null
@@ -5365,25 +5405,6 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
                           fit: BoxFit.contain,
                           gaplessPlayback: true,
                         ),
-                ),
-              ),
-            ),
-            PositionedDirectional(
-              top: 0,
-              end: 0,
-              child: SizedBox(
-                width: 26,
-                height: 26,
-                child: IconButton(
-                  tooltip: favoriteStickerKeys.contains(key) ? 'إزالة من المفضلة' : 'إضافة للمفضلة',
-                  padding: EdgeInsets.zero,
-                  constraints: const BoxConstraints.tightFor(width: 26, height: 26),
-                  onPressed: () => toggleFavoriteSticker(key),
-                  icon: Icon(
-                    favoriteStickerKeys.contains(key) ? Icons.star_rounded : Icons.star_border_rounded,
-                    size: 17,
-                    color: favoriteStickerKeys.contains(key) ? yellow : grey,
-                  ),
                 ),
               ),
             ),
@@ -5891,7 +5912,6 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
     required bool wasRead,
     required Map<String, dynamic> message,
   }) async {
-    final last = latestDocs.isNotEmpty && latestDocs.first.id == id;
     final file = message['file'] as String?;
 
     try {
@@ -5936,21 +5956,38 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
       final recipient = friendDoc(widget.uid, me);
       final recipientData = (await recipient.get()).data();
       final unread = (recipientData?['unread'] as num?)?.toInt() ?? 0;
-      if (last) {
-        // Hide the deleted sender and original text from the conversation preview.
-        await friendDoc(me, widget.uid).update({
+
+      // Read the latest message from Firestore now that this one is deleted.
+      // This avoids stale in-memory ordering and reliably refreshes the chat list preview.
+      var deletedMessageIsLatest = false;
+      try {
+        final newest = await messages
+            .orderBy('at', descending: true)
+            .limit(1)
+            .get(const GetOptions(source: Source.server));
+        deletedMessageIsLatest = newest.docs.isNotEmpty && newest.docs.first.id == id;
+      } catch (_) {
+        // Fallback only if the server read is temporarily unavailable.
+        deletedMessageIsLatest =
+            latestDocs.isNotEmpty && latestDocs.first.id == id;
+      }
+
+      if (deletedMessageIsLatest) {
+        final previewUpdate = {
           'last': 'تم حذف رسالة',
           'lastFrom': FieldValue.delete(),
-        });
+        };
+        await friendDoc(me, widget.uid).update(previewUpdate);
         await recipient.update({
-          'last': 'تم حذف رسالة',
-          'lastFrom': FieldValue.delete(),
+          ...previewUpdate,
           if (!wasRead && unread > 0) 'unread': FieldValue.increment(-1),
         });
       } else if (!wasRead && unread > 0) {
         await recipient.update({'unread': FieldValue.increment(-1)});
       }
-    } catch (_) {}
+    } catch (error) {
+      debugPrint('Could not refresh deleted-message preview: $error');
+    }
   }
 
   Future<void> deleteForEveryone(String id, Map<String, dynamic> message) async {
