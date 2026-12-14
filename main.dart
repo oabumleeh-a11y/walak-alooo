@@ -3302,7 +3302,12 @@ class ChatsPage extends StatefulWidget {
 
 class _ChatsPageState extends State<ChatsPage> {
   final me = FirebaseAuth.instance.currentUser!.uid;
-  late final friends = db.collection('users').doc(me).collection('friends').snapshots();
+  bool _hasServerFriendsSnapshot = false;
+  late final friends = db
+      .collection('users')
+      .doc(me)
+      .collection('friends')
+      .snapshots(includeMetadataChanges: true);
   final Map<String, Stream<QuerySnapshot<Map<String, dynamic>>>> _statusFeeds = {};
   final Set<String> _previewRepairChecked = {};
 
@@ -3492,6 +3497,12 @@ class _ChatsPageState extends State<ChatsPage> {
             builder: (context, snap) {
               if (snap.hasError) return Center(child: Text('خطأ: ${snap.error}'));
               if (!snap.hasData) return const Center(child: CircularProgressIndicator());
+              if (!snap.data!.metadata.isFromCache) {
+                _hasServerFriendsSnapshot = true;
+              }
+              if (!_hasServerFriendsSnapshot && snap.data!.metadata.isFromCache) {
+                return const Center(child: CircularProgressIndicator());
+              }
               int when(Map<String, dynamic> d) =>
                   (d['lastAt'] as Timestamp?)?.millisecondsSinceEpoch ??
                   (d.containsKey('lastAt') ? 1 << 52 : 0);
@@ -4546,6 +4557,7 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
   final Set<String> hiddenMessageIds = {};
   final Set<String> optimisticDeletedMessageIds = {};
   bool hiddenMessagesReady = false;
+  bool hasServerMessagesSnapshot = false;
   File? hiddenMessagesFile;
   Map<String, String?>? theirs;
   Map<String, dynamic>? replying;
@@ -6037,49 +6049,48 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
       'messageId': id,
     }));
 
-    if (file != null) {
-      try {
-        await deleteParts(files.doc(file).collection('parts'));
-      } catch (_) {
-        // The tombstone is already saved; media cleanup must not undo it.
-      }
+    // Use the live message snapshot to determine whether this is the previewed message.
+    // Comparing timestamps also covers a just-sent message whose newest snapshot is still arriving.
+    var deletedMessageIsLatest =
+        latestDocs.isNotEmpty && latestDocs.first.id == id;
+    final deletedAt = message['at'] as Timestamp?;
+    final latestAt = latestDocs.isNotEmpty
+        ? latestDocs.first.data()['at'] as Timestamp?
+        : null;
+    if (!deletedMessageIsLatest && deletedAt != null && latestAt != null) {
+      deletedMessageIsLatest = !deletedAt.toDate().isBefore(latestAt.toDate());
     }
 
-    try {
-      final recipient = friendDoc(widget.uid, me);
-      final recipientData = (await recipient.get()).data();
-      final unread = (recipientData?['unread'] as num?)?.toInt() ?? 0;
-
-      // Read the latest message from Firestore now that this one is deleted.
-      // This avoids stale in-memory ordering and reliably refreshes the chat list preview.
-      var deletedMessageIsLatest = false;
+    final recipient = friendDoc(widget.uid, me);
+    if (deletedMessageIsLatest) {
+      final previewUpdate = {
+        'last': 'تم حذف رسالة',
+        'lastFrom': FieldValue.delete(),
+      };
+      final previewBatch = db.batch();
+      previewBatch.update(friendDoc(me, widget.uid), previewUpdate);
+      previewBatch.update(recipient, {
+        ...previewUpdate,
+        if (!wasRead) 'unread': FieldValue.increment(-1),
+      });
       try {
-        final newest = await messages
-            .orderBy('at', descending: true)
-            .limit(1)
-            .get(const GetOptions(source: Source.server));
-        deletedMessageIsLatest = newest.docs.isNotEmpty && newest.docs.first.id == id;
-      } catch (_) {
-        // Fallback only if the server read is temporarily unavailable.
-        deletedMessageIsLatest =
-            latestDocs.isNotEmpty && latestDocs.first.id == id;
+        await previewBatch.commit();
+      } catch (error) {
+        debugPrint('Could not immediately refresh deleted-message preview: $error');
       }
+    } else if (!wasRead) {
+      recipient.update({'unread': FieldValue.increment(-1)}).catchError((error) {
+        debugPrint('Could not decrement unread count after deletion: $error');
+      });
+    }
 
-      if (deletedMessageIsLatest) {
-        final previewUpdate = {
-          'last': 'تم حذف رسالة',
-          'lastFrom': FieldValue.delete(),
-        };
-        await friendDoc(me, widget.uid).update(previewUpdate);
-        await recipient.update({
-          ...previewUpdate,
-          if (!wasRead && unread > 0) 'unread': FieldValue.increment(-1),
-        });
-      } else if (!wasRead && unread > 0) {
-        await recipient.update({'unread': FieldValue.increment(-1)});
-      }
-    } catch (error) {
-      debugPrint('Could not refresh deleted-message preview: $error');
+    // File-part cleanup is secondary; never delay the visible deletion for it.
+    if (file != null) {
+      unawaited(() async {
+        try {
+          await deleteParts(files.doc(file).collection('parts'));
+        } catch (_) {}
+      }());
     }
   }
 
@@ -6608,8 +6619,23 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
                   if (snap.hasError) {
                     return const Center(child: Text('ما بتقدروا تحكوا مع بعض هلأ 🚫'));
                   }
-                  if (!hiddenMessagesReady) {
+                  if (!hiddenMessagesReady || !snap.hasData) {
                     return const Center(child: CircularProgressIndicator());
+                  }
+                  if (!snap.data!.metadata.isFromCache) {
+                    hasServerMessagesSnapshot = true;
+                  }
+                  if (!hasServerMessagesSnapshot && snap.data!.metadata.isFromCache) {
+                    return const Center(
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          CircularProgressIndicator(strokeWidth: 2),
+                          SizedBox(height: 10),
+                          Text('نتحقق من آخر الرسائل...', style: TextStyle(color: grey)),
+                        ],
+                      ),
+                    );
                   }
                   final from = since;
                   final wanted = searching ? searchKey(query.text) : '';
