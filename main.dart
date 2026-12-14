@@ -4544,6 +4544,7 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
   double playbackRate = 1.0;
   final Map<String, Future<AudioWaveData?>> waveformCache = {};
   final Set<String> hiddenMessageIds = {};
+  final Set<String> optimisticDeletedMessageIds = {};
   bool hiddenMessagesReady = false;
   File? hiddenMessagesFile;
   Map<String, String?>? theirs;
@@ -4576,11 +4577,18 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
       if (((d.data()?['unread'] as num?) ?? 0) > 0) mine.update({'unread': 0});
     });
     reacting = messages.orderBy('at', descending: true).limit(100).snapshots().listen((snap) {
+      var deletionChanged = false;
+      for (final d in snap.docs) {
+        if (d.data()['deleted'] == true) {
+          deletionChanged = optimisticDeletedMessageIds.add(d.id) || deletionChanged;
+        }
+      }
       final now = <String, String?>{
         for (final d in snap.docs)
           d.id: (d.data()['reactions'] as Map?)?[widget.uid] as String?
       };
       latestDocs = snap.docs;
+      if (deletionChanged && mounted) setState(() {});
       markRead();
       final before = theirs;
       theirs = now;
@@ -5984,6 +5992,10 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
     required Map<String, dynamic> message,
   }) async {
     final file = message['file'] as String?;
+    final wasAlreadyMarkedDeleted = optimisticDeletedMessageIds.contains(id);
+    if (mounted && !wasAlreadyMarkedDeleted) {
+      setState(() => optimisticDeletedMessageIds.add(id));
+    }
 
     try {
       await messages.doc(id).update({
@@ -6009,6 +6021,9 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
         'replyFrom': FieldValue.delete(),
       });
     } on FirebaseException catch (error) {
+      if (mounted && !wasAlreadyMarkedDeleted) {
+        setState(() => optimisticDeletedMessageIds.remove(id));
+      }
       final detail = error.code == 'permission-denied'
           ? 'قواعد Firestore لا تسمح بتعديل الرسالة المحذوفة (' + error.code + ')'
           : 'ما قدرت أزيل الرسالة لدى الجميع: ' + error.code;
@@ -6044,6 +6059,11 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
       }
 
       if (deletedMessageIsLatest) {
+        unawaited(server('cancelNotification', {
+          'to': widget.uid,
+          'sender': me,
+          'messageId': id,
+        }));
         final previewUpdate = {
           'last': 'تم حذف رسالة',
           'lastFrom': FieldValue.delete(),
@@ -6164,7 +6184,7 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
 
   Widget bubble(String id, Map<String, dynamic> m, bool pending) {
     final mine = m['from'] == me;
-    final removed = m['deleted'] == true;
+    final removed = m['deleted'] == true || optimisticDeletedMessageIds.contains(id);
     final color = mine ? Colors.white : ink;
     final audio = m['audio'] as Blob?;
     final image = m['image'] as Blob?;

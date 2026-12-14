@@ -246,6 +246,16 @@ jobs:
 
           class Notify : BroadcastReceiver() {
               override fun onReceive(context: Context, intent: Intent) {
+                  // A data-only FCM event can remove the notification for a deleted message.
+                  val action = intent.getStringExtra("action")
+                  if (action == "cancel_notification" || action == "delete_notification") {
+                      val senderToCancel = intent.getStringExtra("sender")
+                          ?: intent.getStringExtra("from")
+                          ?: return
+                      context.getSystemService(NotificationManager::class.java)
+                          .cancel(senderToCancel.hashCode())
+                      return
+                  }
                   val sender = intent.getStringExtra("sender") ?: return
                   val rawTitle = intent.getStringExtra("title") ?: return
                   // A message notification must look like a message, not a phone call.
