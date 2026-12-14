@@ -3304,6 +3304,7 @@ class _ChatsPageState extends State<ChatsPage> {
   final me = FirebaseAuth.instance.currentUser!.uid;
   late final friends = db.collection('users').doc(me).collection('friends').snapshots();
   final Map<String, Stream<QuerySnapshot<Map<String, dynamic>>>> _statusFeeds = {};
+  final Set<String> _previewRepairChecked = {};
 
   Stream<QuerySnapshot<Map<String, dynamic>>> statusFeed(String uid) =>
       _statusFeeds.putIfAbsent(
@@ -3321,6 +3322,56 @@ class _ChatsPageState extends State<ChatsPage> {
   void dispose() {
     _statusFeeds.clear();
     super.dispose();
+  }
+
+  Future<void> repairDeletedPreview(
+    String uid, {
+    required String repairKey,
+    required Object? expectedLast,
+    required Object? expectedSender,
+    required int expectedLastAt,
+  }) async {
+    try {
+      final ownRef = friendDoc(me, uid);
+      final ownSnapshot = await ownRef.get(
+        const GetOptions(source: Source.server),
+      );
+      final current = ownSnapshot.data();
+      if (current == null) return;
+      final currentAt =
+          (current['lastAt'] as Timestamp?)?.millisecondsSinceEpoch ?? 0;
+
+      // Do not overwrite a newer message that arrived while this check was running.
+      if (current['last'] != expectedLast ||
+          current['lastFrom'] != expectedSender ||
+          currentAt != expectedLastAt) {
+        return;
+      }
+
+      final ids = [me, uid]..sort();
+      final latest = await db
+          .collection('chats')
+          .doc(ids.join('_'))
+          .collection('messages')
+          .orderBy('at', descending: true)
+          .limit(1)
+          .get(const GetOptions(source: Source.server));
+
+      if (latest.docs.isEmpty || latest.docs.first.data()['deleted'] != true) {
+        return;
+      }
+
+      final previewUpdate = {
+        'last': 'تم حذف رسالة',
+        'lastFrom': FieldValue.delete(),
+      };
+      await ownRef.update(previewUpdate);
+      await friendDoc(uid, me).update(previewUpdate);
+    } catch (error) {
+      // Let the next rebuild retry if a temporary network error prevented repair.
+      _previewRepairChecked.remove(repairKey);
+      debugPrint('Could not repair deleted chat preview: $error');
+    }
   }
 
   void show(String text) {
@@ -3470,6 +3521,26 @@ class _ChatsPageState extends State<ChatsPage> {
   }
 
   Widget person(String uid, Map<String, dynamic> data) {
+    final statusForRepair = data['status'];
+    final expectedLast = data['last'];
+    final expectedSender = data['lastFrom'];
+    final expectedLastAt =
+        (data['lastAt'] as Timestamp?)?.millisecondsSinceEpoch ?? 0;
+    if (statusForRepair == 'friend' &&
+        expectedLast != null &&
+        (expectedLast != 'تم حذف رسالة' || expectedSender != null)) {
+      final repairKey =
+          '$uid|$expectedLastAt|$expectedLast|$expectedSender';
+      if (_previewRepairChecked.add(repairKey)) {
+        unawaited(repairDeletedPreview(
+          uid,
+          repairKey: repairKey,
+          expectedLast: expectedLast,
+          expectedSender: expectedSender,
+          expectedLastAt: expectedLastAt,
+        ));
+      }
+    }
     const palette = [
       Color(0xFF26A69A),
       Color(0xFFEC407A),
