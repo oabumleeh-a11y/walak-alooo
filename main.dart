@@ -2995,6 +2995,9 @@ IconData tileIcon(String name) => switch (name) {
       'gift' => Icons.card_giftcard,
       'heart' => Icons.favorite_border,
       'sounds' => Icons.music_note_outlined,
+      'dj' => Icons.album_rounded,
+      'gallery' => Icons.photo_library_outlined,
+      'video_gallery' => Icons.video_library_outlined,
       'reaction' => Icons.add_reaction_outlined,
       'market' => Icons.storefront_outlined,
       'status' => Icons.circle_outlined,
@@ -4678,8 +4681,8 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
 
   String preview(Map<String, dynamic> m) {
     if (m['deleted'] == true) return 'تمت إزالة الرسالة';
-    if (m['audioKind'] == 'clip' || m['clip'] != null) return '🎵 مقطع صوتي';
-    if (m['audio'] != null) return '🎤 رسالة صوتية';
+    if (m['audioKind'] == 'clip' || m['clip'] != null) return 'مقطع صوتي';
+    if (m['audio'] != null) return 'رسالة صوتية';
     if (m['sticker'] == 'custom_gif') return '🎞️ ملصق متحرك';
     if (m['sticker'] != null) return '🤪 ملصق';
     if (m['kind'] == 'gif') return '🎞️ ملصق GIF';
@@ -5072,6 +5075,25 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
     }
   }
 
+  static const chatEmojis = [
+    '😀', '😃', '😄', '😁', '😆', '😂', '🤣', '😊', '😉', '😍', '🥰',
+    '😘', '😋', '😎', '🤩', '🥳', '😏', '🙄', '😒', '😔', '😢', '😭',
+    '😡', '🤯', '😱', '🥶', '🤔', '🤫', '🫡', '🤗', '🤝', '🙏', '👏',
+    '👍', '👎', '👌', '❤️', '🧡', '💛', '💚', '💙', '💜', '💔', '🔥',
+    '🎉', '💯', '✨', '🌹', '☕', '🍕', '⚽', '🚀',
+  ];
+
+  void insertChatEmoji(String emoji) {
+    final value = input.value;
+    final selection = value.selection;
+    final start = selection.isValid ? selection.start : value.text.length;
+    final end = selection.isValid ? selection.end : value.text.length;
+    final next = value.text.replaceRange(start, end, emoji);
+    input.value = TextEditingValue(
+      text: next,
+      selection: TextSelection.collapsed(offset: start + emoji.length),
+    );
+  }
   void pickSticker() {
     final assets = Media.inside('stickers', Media.pictures);
     final builtInStatic = assets.where((p) => !p.toLowerCase().endsWith('.gif')).toList();
@@ -5145,6 +5167,14 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
                 );
               }
 
+              Widget emojiTile(String emoji) => InkWell(
+                    onTap: () => insertChatEmoji(emoji),
+                    borderRadius: BorderRadius.circular(14),
+                    child: Center(
+                      child: Text(emoji, style: const TextStyle(fontSize: 31)),
+                    ),
+                  );
+
               Widget assetSticker(String sticker) => InkWell(
                     onTap: () {
                       Navigator.pop(sheet);
@@ -5168,6 +5198,7 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
                     : (animated ? builtInAnimated : [...builtInStatic, ...builtInEmojis]);
                 final children = <Widget>[];
                 if (all || !animated) {
+                  children.addAll(chatEmojis.map(emojiTile));
                   children.add(addTile(
                     icon: Icons.add_photo_alternate_outlined,
                     label: 'إضافة ملصق ثابت',
@@ -5214,7 +5245,7 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
                 child: Column(
                   children: [
                     const SizedBox(height: 12),
-                    const Text('الملصقات',
+                    const Text('الإيموجي والملصقات',
                         style: TextStyle(fontSize: 18, fontWeight: FontWeight.w900, color: navy)),
                     const TabBar(
                       isScrollable: true,
@@ -5223,8 +5254,8 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
                       indicatorColor: blue,
                       tabs: [
                         Tab(text: 'الكل'),
-                        Tab(text: 'الثابتة'),
-                        Tab(text: 'المتحركة'),
+                        Tab(text: 'ملصقات ثابتة'),
+                        Tab(text: 'GIF متحركة'),
                         Tab(text: 'المفضلة ⭐'),
                       ],
                     ),
@@ -5248,7 +5279,7 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
     );
   }
 
-  Future<void> sendOwnClip(Map<String, dynamic> data) => deliver('🎵 مقطع صوتي', {
+  Future<void> sendOwnClip(Map<String, dynamic> data) => deliver('مقطع صوتي', {
         'text': '',
         'clip': 'custom',
         'audioKind': 'clip',
@@ -5475,9 +5506,19 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
             shrinkWrap: true,
             padding: const EdgeInsets.symmetric(vertical: 8),
             children: [
+              const Padding(
+                padding: EdgeInsets.fromLTRB(16, 14, 16, 8),
+                child: Align(
+                  alignment: Alignment.centerRight,
+                  child: Text(
+                    'مقاطع صوتية',
+                    style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800, color: navy),
+                  ),
+                ),
+              ),
               ListTile(
-                leading: const Icon(Icons.add_circle, size: 40, color: blue),
-                title: const Text('اعمل صوت جديد'),
+                leading: const Icon(Icons.album_rounded, size: 40, color: blue),
+                title: const Text('أنشئ مقطعًا صوتيًا جديدًا'),
                 onTap: () {
                   Navigator.pop(sheet);
                   makeClip();
@@ -5512,7 +5553,7 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
                       icon: const Icon(Icons.play_arrow, color: blue)),
                   onTap: () {
                     Navigator.pop(sheet);
-                    deliver('🎵 مقطع صوتي', {'text': '', 'clip': clip});
+                    deliver('مقطع صوتي', {'text': '', 'clip': clip});
                   },
                 ),
             ],
@@ -5586,7 +5627,7 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
       final path = await recorder.stop();
       if (!keep || path == null || length < 1) return;
       final bytes = await File(path).readAsBytes();
-      await deliver('🎤 رسالة صوتية', {
+      await deliver('رسالة صوتية', {
         'text': '',
         'audio': Blob(bytes),
         'audioKind': 'voice',
@@ -6037,6 +6078,19 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
     );
   }
 
+  void choosePhotoSource() {
+    choose(context, [
+      ('gallery', 'من المعرض', () => sendPhoto(ImageSource.gallery)),
+      ('camera', 'التقاط صورة', () => sendPhoto(ImageSource.camera)),
+    ]);
+  }
+
+  void chooseVideoSource() {
+    choose(context, [
+      ('video_gallery', 'من المعرض', () => sendVideo(ImageSource.gallery)),
+      ('videocam', 'تصوير فيديو', () => sendVideo(ImageSource.camera)),
+    ]);
+  }
   Widget composer() {
     if (recording) {
       return Row(
@@ -6055,15 +6109,9 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
     }
     return Row(
       children: [
-        tileButton(
-            'sticker',
-            'ملصقات',
-            () => choose(context, [
-                  ('sticker', 'ملصقات', pickSticker),
-                  ('sounds', 'صوتيات', pickClip),
-                ]),
-            36,
-            Colors.white),
+        tileButton('sticker', 'إيموجي وملصقات', pickSticker, 33, Colors.white),
+        const SizedBox(width: 2),
+        tileButton('dj', 'مقاطع صوتية', pickClip, 33, Colors.white),
         const SizedBox(width: 4),
         Expanded(
           child: TextField(
@@ -6098,10 +6146,8 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
             'clip',
             'إرفاق',
             () => choose(context, [
-                  ('camera', 'صورة من المعرض', () => sendPhoto(ImageSource.gallery)),
-                  ('camera', 'التقاط صورة', () => sendPhoto(ImageSource.camera)),
-                  ('videocam', 'فيديو من المعرض', () => sendVideo(ImageSource.gallery)),
-                  ('videocam', 'تصوير فيديو', () => sendVideo(ImageSource.camera)),
+                  ('camera', 'صورة', choosePhotoSource),
+                  ('videocam', 'فيديو', chooseVideoSource),
                   ('clip', 'ملف', sendFile),
                 ]),
             36,
