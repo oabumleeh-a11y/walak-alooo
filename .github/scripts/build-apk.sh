@@ -211,6 +211,7 @@ import android.app.Person
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.SharedPreferences
 import android.content.pm.ShortcutInfo
 import android.content.pm.ShortcutManager
 import android.graphics.Bitmap
@@ -223,6 +224,8 @@ import android.graphics.Rect
 import android.graphics.drawable.Icon
 import android.os.Build
 import java.io.File
+import org.json.JSONArray
+import org.json.JSONObject
 
 class Notify : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
@@ -246,12 +249,20 @@ class Notify : BroadcastReceiver() {
                 .putLong("cancelled_at_$messageIdToCancel", now)
                 .putLong("deleted_message_${senderToCancel}_$messageIdToCancel", now)
 
-            // Do not cancel a newer notification from the same person.
-            if (notificationPrefs.getString("message_$senderToCancel", null) ==
-                messageIdToCancel) {
-                context.getSystemService(NotificationManager::class.java)
-                    .cancel(senderToCancel.hashCode())
-                editor.remove("message_$senderToCancel")
+            // Take out only the removed message; the others stay on the screen.
+            val waiting = load(notificationPrefs, senderToCancel)
+            if (waiting.removeAll { it.first == messageIdToCancel }) {
+                save(notificationPrefs, senderToCancel, waiting)
+                if (isShowing(context, senderToCancel)) {
+                    if (waiting.isEmpty()) {
+                        context.getSystemService(NotificationManager::class.java)
+                            .cancel(senderToCancel.hashCode())
+                    } else {
+                        val name = notificationPrefs.getString("title_$senderToCancel", null)
+                            ?: "رسالة جديدة"
+                        post(context, senderToCancel, name, waiting.map { it.second }, true)
+                    }
+                }
             }
 
             // Expire old notification cancellation markers and deletion tombstones after 30 days.
@@ -280,20 +291,60 @@ class Notify : BroadcastReceiver() {
             "ملصق", "🤪 ملصق" -> "أرسل لك ملصق 🤪"
             else -> rawBody.trim().ifBlank { "أرسل لك رسالة" }
         }
-        if (!sender.all { it.isLetterOrDigit() } || isOpen(context)) return
-
-        // Remember which message currently owns this sender's notification.
-        // A late cancellation for an older message must not clear a newer one.
-        val messageId = intent.getStringExtra("messageId") ?: ""
-        if (messageId.isNotBlank()) {
-            if (notificationPrefs.getLong("cancelled_at_$messageId", 0L) > 0L) {
-                return
-            }
-            notificationPrefs.edit()
-                .putString("message_$sender", messageId)
-                .apply()
+        if (!sender.all { it.isLetterOrDigit() }) return
+        if (isOpen(context)) {
+            save(notificationPrefs, sender, mutableListOf())
+            return
         }
 
+        val messageId = intent.getStringExtra("messageId") ?: ""
+        if (messageId.isNotBlank() &&
+            notificationPrefs.getLong("cancelled_at_$messageId", 0L) > 0L) {
+            return
+        }
+
+        // A notification that was swiped away or opened starts a new list.
+        val waiting = if (isShowing(context, sender)) load(notificationPrefs, sender)
+            else mutableListOf()
+        if (messageId.isNotBlank()) waiting.removeAll { it.first == messageId }
+        waiting.add(messageId to body)
+        while (waiting.size > 7) waiting.removeAt(0)
+        save(notificationPrefs, sender, waiting)
+        notificationPrefs.edit().putString("title_$sender", title).apply()
+        post(context, sender, title, waiting.map { it.second }, false)
+    }
+
+    private fun isShowing(context: Context, sender: String): Boolean =
+        Build.VERSION.SDK_INT >= 23 &&
+            context.getSystemService(NotificationManager::class.java)
+                .activeNotifications.any { it.id == sender.hashCode() }
+
+    private fun load(prefs: SharedPreferences, sender: String): MutableList<Pair<String, String>> {
+        val list = mutableListOf<Pair<String, String>>()
+        try {
+            val saved = JSONArray(prefs.getString("pending_$sender", "[]") ?: "[]")
+            for (i in 0 until saved.length()) {
+                val item = saved.getJSONObject(i)
+                list.add(item.getString("id") to item.getString("body"))
+            }
+        } catch (e: Exception) {
+        }
+        return list
+    }
+
+    private fun save(
+        prefs: SharedPreferences, sender: String, list: List<Pair<String, String>>
+    ) {
+        val saved = JSONArray()
+        for ((id, body) in list) saved.put(JSONObject().put("id", id).put("body", body))
+        prefs.edit().putString("pending_$sender", saved.toString()).apply()
+    }
+
+    private fun post(
+        context: Context, sender: String, title: String, lines: List<String>, quiet: Boolean
+    ) {
+        val body = lines.last()
+        val all = lines.joinToString("\n")
         val file = File(context.filesDir, "avatar_$sender")
         val photo = (if (file.exists()) BitmapFactory.decodeFile(file.path) else null)
             ?: BitmapFactory.decodeResource(context.resources, R.mipmap.ic_launcher)
@@ -316,6 +367,8 @@ class Notify : BroadcastReceiver() {
             .setLargeIcon(face)
             .setContentIntent(tap)
             .setAutoCancel(true)
+            .setOnlyAlertOnce(quiet)
+            .setNumber(lines.size)
 
         if (Build.VERSION.SDK_INT >= 30) {
             try {
@@ -330,13 +383,13 @@ class Notify : BroadcastReceiver() {
                     .build()
                 context.getSystemService(ShortcutManager::class.java).pushDynamicShortcut(shortcut)
                 val style = Notification.MessagingStyle(Person.Builder().setName("أنا").build())
-                    .addMessage(body, System.currentTimeMillis(), person)
+                for (line in lines) style.addMessage(line, System.currentTimeMillis(), person)
                 builder.setStyle(style).setShortcutId(sender)
             } catch (e: Exception) {
-                builder.setStyle(Notification.BigTextStyle().bigText(body))
+                builder.setStyle(Notification.BigTextStyle().bigText(all))
             }
         } else {
-            builder.setStyle(Notification.BigTextStyle().bigText(body))
+            builder.setStyle(Notification.BigTextStyle().bigText(all))
         }
         context.getSystemService(NotificationManager::class.java)
             .notify(sender.hashCode(), builder.build())
