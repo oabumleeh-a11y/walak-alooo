@@ -6116,10 +6116,18 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
         }
 
         final recipientUpdate = <String, dynamic>{};
-        if (pointsToDeletedMessage(recipientSnapshot.data())) {
+        final recipientData = recipientSnapshot.data();
+        final deletedPreviewIsLatest = pointsToDeletedMessage(recipientData);
+        if (deletedPreviewIsLatest) {
           recipientUpdate.addAll(recipientPreviewUpdate);
         }
-        if (!wasRead) {
+
+        // Existing rules allow a sender to decrement unread only when the
+        // recipient preview still identifies that sender. Never fail the
+        // whole deletion transaction on an update the rules reject.
+        final canDecrementUnread = deletedPreviewIsLatest ||
+            recipientData?['lastFrom'] == me;
+        if (!wasRead && canDecrementUnread) {
           recipientUpdate['unread'] = FieldValue.increment(-1);
         }
         if (recipientUpdate.isNotEmpty) {
