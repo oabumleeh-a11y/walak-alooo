@@ -21,17 +21,53 @@ import 'package:path_provider/path_provider.dart';
 import 'package:record/record.dart';
 import 'package:video_player/video_player.dart';
 
+const firebaseOptions = FirebaseOptions(
+  apiKey: 'AIzaSyCxTJ1yd2At-ZKW8Tx9i4bn8ykrwJpD8OM',
+  appId: '1:99013971560:android:1903e68456ee3da55c75dd',
+  messagingSenderId: '99013971560',
+  projectId: 'walak-alooo',
+  storageBucket: 'walak-alooo.firebasestorage.app',
+);
+
+// Marks what this person sent me as having reached this phone.
+Future<void> deliveredFrom(String me, String other) async {
+  final ids = [me, other]..sort();
+  // Only what is still undelivered, not the last 30 with their photos and audio.
+  final snap = await db
+      .collection('chats')
+      .doc(ids.join('_'))
+      .collection('messages')
+      .where('from', isEqualTo: other)
+      .where('got', isEqualTo: false)
+      .limit(100)
+      .get();
+  final batch = db.batch();
+  for (final m in snap.docs) {
+    if (m.data()['deleted'] != true) batch.update(m.reference, {'got': true});
+  }
+  await batch.commit();
+}
+
+// Runs when a push arrives while the app is closed or in the background.
+@pragma('vm:entry-point')
+Future<void> onPush(RemoteMessage push) async {
+  final sender = '${push.data['sender'] ?? ''}';
+  if (sender.isEmpty || push.data['action'] != null) return;
+  try {
+    await Firebase.initializeApp(options: firebaseOptions);
+    final user = FirebaseAuth.instance.currentUser ??
+        await FirebaseAuth.instance.authStateChanges().first.timeout(const Duration(seconds: 10));
+    if (user == null) return;
+    await deliveredFrom(user.uid, sender);
+  } catch (error) {
+    debugPrint('Could not mark delivered in the background: $error');
+  }
+}
+
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
-  await Firebase.initializeApp(
-    options: const FirebaseOptions(
-      apiKey: 'AIzaSyCxTJ1yd2At-ZKW8Tx9i4bn8ykrwJpD8OM',
-      appId: '1:99013971560:android:1903e68456ee3da55c75dd',
-      messagingSenderId: '99013971560',
-      projectId: 'walak-alooo',
-      storageBucket: 'walak-alooo.firebasestorage.app',
-    ),
-  );
+  await Firebase.initializeApp(options: firebaseOptions);
+  FirebaseMessaging.onBackgroundMessage(onPush);
   await Media.load();
   runApp(const WalakApp());
 }
@@ -1583,6 +1619,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   int index = 0;
   final seen = <String, int>{};
   final photos = <String, StreamSubscription<DocumentSnapshot<Map<String, dynamic>>>>{};
+  // Coming back to the app must not ring again for what the phone already announced.
+  DateTime quietUntil = DateTime.now().add(const Duration(seconds: 5));
   final delivering = <String>{};
   final again = <String>{};
   bool first = true;
@@ -1615,7 +1653,11 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         final count = data['status'] == 'incoming'
             ? 1
             : (data['unread'] as num?)?.toInt() ?? 0;
-        if (!first && count > (seen[d.id] ?? 0)) {
+        final state = WidgetsBinding.instance.lifecycleState;
+        final watching = (state == null || state == AppLifecycleState.resumed) &&
+            DateTime.now().isAfter(quietUntil);
+        if (count < 0) friendDoc(me, d.id).update({'unread': 0});
+        if (!first && watching && count > (seen[d.id] ?? 0)) {
           Sfx.play(ChatRoom.open == d.id ? 'chat_in' : 'receive');
           HapticFeedback.vibrate();
           if (ChatRoom.open != d.id && mounted) {
@@ -1638,7 +1680,10 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed) Presence.beat(true);
+    if (state == AppLifecycleState.resumed) {
+      quietUntil = DateTime.now().add(const Duration(seconds: 4));
+      Presence.beat(true);
+    }
     if (state == AppLifecycleState.paused) Presence.beat(false);
   }
 
@@ -1649,21 +1694,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       return;
     }
     try {
-      final ids = [me, other]..sort();
-      // Only what is still undelivered, not the last 30 with their photos and audio.
-      final snap = await db
-          .collection('chats')
-          .doc(ids.join('_'))
-          .collection('messages')
-          .where('from', isEqualTo: other)
-          .where('got', isEqualTo: false)
-          .limit(100)
-          .get();
-      final batch = db.batch();
-      for (final m in snap.docs) {
-        if (m.data()['deleted'] != true) batch.update(m.reference, {'got': true});
-      }
-      await batch.commit();
+      await deliveredFrom(me, other);
     } catch (error) {
       debugPrint('Could not batch delivered receipts: $error');
     } finally {
@@ -6073,63 +6104,25 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
       'messageId': id,
     }));
 
-    // Compare against the authoritative preview IDs in a transaction. This prevents
-    // a delayed local message snapshot from making an older deletion overwrite a newer message.
-    final ownPreviewRef = friendDoc(me, widget.uid);
-    final recipientPreviewRef = friendDoc(widget.uid, me);
+    // The rules let me read only my own copy of the chat preview. Both copies were
+    // written together, so mine tells whether this was the last message.
     try {
-      await db.runTransaction((transaction) async {
-        final ownSnapshot = await transaction.get(ownPreviewRef);
-        final recipientSnapshot = await transaction.get(recipientPreviewRef);
-
-        bool pointsToDeletedMessage(Map<String, dynamic>? data) {
-          if (data == null) return false;
-          // Compare the preview timestamp and sender to avoid clearing a newer message.
-          final latestAt = data['lastAt'] as Timestamp?;
-          final deletedAt = message['at'] as Timestamp?;
-          return latestAt != null &&
-              deletedAt != null &&
-              latestAt.compareTo(deletedAt) == 0 &&
-              data['lastFrom'] == message['from'];
-        }
-
-        // The current user's own friend document may clear lastFrom.
-        // The other user's document must retain lastFrom == request.auth.uid
-        // to satisfy the existing Firestore friend-update rule.
-        final ownPreviewUpdate = {
-          'last': 'تم حذف رسالة',
-          'lastFrom': FieldValue.delete(),
-        };
-        final recipientPreviewUpdate = {
-          'last': 'تم حذف رسالة',
-          'lastFrom': me,
-        };
-        if (pointsToDeletedMessage(ownSnapshot.data())) {
-          transaction.update(ownPreviewRef, ownPreviewUpdate);
-        }
-
-        final recipientUpdate = <String, dynamic>{};
-        final recipientData = recipientSnapshot.data();
-        final deletedPreviewIsLatest = pointsToDeletedMessage(recipientData);
-        if (deletedPreviewIsLatest) {
-          recipientUpdate.addAll(recipientPreviewUpdate);
-        }
-
-        // Existing rules allow a sender to decrement unread only when the
-        // recipient preview still identifies that sender. Never fail the
-        // whole deletion transaction on an update the rules reject.
-        final canDecrementUnread = deletedPreviewIsLatest ||
-            recipientData?['lastFrom'] == me;
-        final waiting = (recipientData?['unread'] as num?) ?? 0;
-        if (!wasRead && canDecrementUnread && waiting > 0) {
-          recipientUpdate['unread'] = FieldValue.increment(-1);
-        }
-        if (recipientUpdate.isNotEmpty) {
-          transaction.update(recipientPreviewRef, recipientUpdate);
-        }
-      });
+      final ownRef = friendDoc(me, widget.uid);
+      final otherRef = friendDoc(widget.uid, me);
+      final latestAt = (await ownRef.get()).data()?['lastAt'] as Timestamp?;
+      final sentAt = message['at'] as Timestamp?;
+      final wasLast = (latestDocs.isNotEmpty && latestDocs.first.id == id) ||
+          (latestAt != null && sentAt != null && latestAt.compareTo(sentAt) == 0);
+      if (wasLast) {
+        final batch = db.batch();
+        batch.update(ownRef, {'last': 'تم حذف رسالة', 'lastFrom': FieldValue.delete()});
+        batch.update(otherRef, {'last': 'تم حذف رسالة', 'lastFrom': me});
+        await batch.commit();
+      }
+      // Refused when the other person wrote last, and then there is nothing to lower.
+      if (!wasRead) await otherRef.update({'unread': FieldValue.increment(-1)});
     } catch (error) {
-      debugPrint('Could not safely refresh deleted-message preview: $error');
+      debugPrint('Could not refresh deleted-message preview: $error');
     }
 
     // File-part cleanup is secondary; never delay the visible deletion for it.
