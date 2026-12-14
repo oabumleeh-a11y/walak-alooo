@@ -4341,6 +4341,9 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
   String? activePlaybackId;
   double playbackRate = 1.0;
   final Map<String, Future<AudioWaveData?>> waveformCache = {};
+  final Set<String> hiddenMessageIds = {};
+  bool hiddenMessagesReady = false;
+  File? hiddenMessagesFile;
   Map<String, String?>? theirs;
   Map<String, dynamic>? replying;
   Timer? clock;
@@ -4357,7 +4360,9 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
     ChatRoom.open = widget.uid;
     WidgetsBinding.instance.addObserver(this);
     final ids = [me, widget.uid]..sort();
-    messages = db.collection('chats').doc(ids.join('_')).collection('messages');
+    final chatId = ids.join('_');
+    messages = db.collection('chats').doc(chatId).collection('messages');
+    unawaited(loadHiddenMessages(chatId));
     stream = messages
         .orderBy('at', descending: true)
         .limit(100)
@@ -4411,6 +4416,52 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
   List<QueryDocumentSnapshot<Map<String, dynamic>>> latestDocs = [];
   final marked = <String>{};
   final gifFiles = <String, Future<File>>{};
+
+  Future<void> loadHiddenMessages(String chatId) async {
+    try {
+      final directory = await getApplicationSupportDirectory();
+      hiddenMessagesFile = File(
+        '${directory.path}/hidden_messages_${me}_${chatId}.json',
+      );
+      if (await hiddenMessagesFile!.exists()) {
+        final decoded = jsonDecode(await hiddenMessagesFile!.readAsString());
+        if (decoded is List) {
+          hiddenMessageIds
+            ..clear()
+            ..addAll(decoded.whereType<String>());
+        }
+      }
+    } catch (error) {
+      debugPrint('Could not load locally hidden messages: $error');
+    } finally {
+      if (mounted) setState(() => hiddenMessagesReady = true);
+    }
+  }
+
+  Future<void> saveHiddenMessages() async {
+    final file = hiddenMessagesFile;
+    if (file == null) throw StateError('Hidden message storage is not ready');
+    await file.writeAsString(
+      jsonEncode(hiddenMessageIds.toList()),
+      flush: true,
+    );
+  }
+
+  Future<void> deleteForMe(String id) async {
+    final wasLatest = latestDocs.isNotEmpty && latestDocs.first.id == id;
+    setState(() => hiddenMessageIds.add(id));
+    try {
+      await saveHiddenMessages();
+    } catch (error) {
+      if (mounted) setState(() => hiddenMessageIds.remove(id));
+      return show('ما قدرت أحذفها من جهازك: $error');
+    }
+    if (wasLatest) {
+      try {
+        await friendDoc(me, widget.uid).update({'last': '🚫 حذفت رسالة'});
+      } catch (_) {}
+    }
+  }
 
   // Only while the chat is really on screen.
   void markRead() {
@@ -5467,7 +5518,7 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
     }
   }
 
-  Future<void> unsend(String id) async {
+  Future<void> unsend(String id, {required bool wasRead}) async {
     final last = latestDocs.isNotEmpty && latestDocs.first.id == id;
     String? file;
     for (final d in latestDocs) {
@@ -5475,8 +5526,8 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
     }
     try {
       await messages.doc(id).delete();
-    } on FirebaseException catch (_) {
-      return show('فات الأوان، شافها 👀');
+    } on FirebaseException catch (error) {
+      return show('ما قدرت أحذف الرسالة لدى الجميع: ${error.code}');
     }
     if (file != null) {
       try {
@@ -5486,12 +5537,25 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
     try {
       final note = {'last': '🚫 انحذفت رسالة', 'lastFrom': me};
       if (last) await friendDoc(me, widget.uid).update(note);
-      await friendDoc(widget.uid, me).update({
+      final recipient = friendDoc(widget.uid, me);
+      final recipientData = (await recipient.get()).data();
+      final unread = (recipientData?['unread'] as num?)?.toInt() ?? 0;
+      await recipient.update({
         if (last) ...note,
         if (!last) 'lastFrom': me,
-        'unread': FieldValue.increment(-1),
+        if (!wasRead && unread > 0) 'unread': FieldValue.increment(-1),
       });
     } catch (_) {}
+  }
+
+  Future<void> deleteForEveryone(String id, Map<String, dynamic> message) async {
+    final confirmed = await sure(
+      'حذف لدى الجميع',
+      'سيتم حذف الرسالة من المحادثة عندك وعند الطرف الآخر.',
+      'حذف لدى الجميع',
+    );
+    if (!confirmed || !mounted) return;
+    await unsend(id, wasRead: message['read'] == true);
   }
 
   void options(String id, Map<String, dynamic> m) {
@@ -5550,13 +5614,23 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
                   editSticker((m['image'] as Blob).bytes, saved: {});
                 },
               ),
-            if (m['from'] == me && m['read'] != true)
+            ListTile(
+              leading: const Icon(Icons.delete_outline, color: grey),
+              title: const Text('حذف لدي'),
+              subtitle: const Text('تختفي من هذا الجهاز فقط'),
+              onTap: () {
+                Navigator.pop(sheet);
+                deleteForMe(id);
+              },
+            ),
+            if (m['from'] == me)
               ListTile(
-                leading: const Icon(Icons.delete, color: Colors.red),
-                title: const Text('احذفها قبل ما يشوفها 🤫'),
+                leading: const Icon(Icons.delete_forever, color: Colors.red),
+                title: const Text('حذف لدى الجميع'),
+                subtitle: const Text('إزالة الرسالة من المحادثة عند الطرفين'),
                 onTap: () {
                   Navigator.pop(sheet);
-                  unsend(id);
+                  deleteForEveryone(id, m);
                 },
               ),
           ],
@@ -5672,24 +5746,42 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
                           mainAxisSize: MainAxisSize.max,
                           crossAxisAlignment: CrossAxisAlignment.center,
                           children: [
-                            AudioCoverPulse(
-                              child: clip != null && clip != 'custom'
-                                  ? clipIcon(clip, 46)
-                                  : clip == 'custom' && image != null
-                                      ? squarePicture(image, 46)
-                                      : Avatar(
-                                          Contact(
-                                            mine ? 'أنت' : widget.contact.name,
-                                            '',
-                                            '',
-                                            0,
-                                            mine ? blue : widget.contact.color,
-                                            false,
-                                            uid: mine ? me : widget.uid,
-                                          ),
-                                          radius: 23,
-                                        ),
-                            ),
+                            isVoiceNote
+                                ? Container(
+                                    width: 52,
+                                    height: 52,
+                                    alignment: Alignment.center,
+                                    decoration: BoxDecoration(
+                                      shape: BoxShape.circle,
+                                      color: mine
+                                          ? const Color(0xFFE9F5FD)
+                                          : const Color(0xFFEAF4FB),
+                                    ),
+                                    child: Icon(
+                                      Icons.mic_rounded,
+                                      size: 27,
+                                      color: const Color(0xFF278FCF),
+                                    ),
+                                  )
+                                : AudioCoverPulse(
+                                    child: clip != null && clip != 'custom'
+                                        ? clipIcon(clip, 46)
+                                        : clip == 'custom' && image != null
+                                            ? squarePicture(image, 46)
+                                            : Container(
+                                                width: 46,
+                                                height: 46,
+                                                alignment: Alignment.center,
+                                                decoration: const BoxDecoration(
+                                                  shape: BoxShape.circle,
+                                                  color: Color(0xFFEAF4FB),
+                                                ),
+                                                child: const Icon(
+                                                  Icons.music_note_rounded,
+                                                  color: Color(0xFF278FCF),
+                                                ),
+                                              ),
+                                  ),
                             const SizedBox(width: 8),
                             Material(
                               color: mine ? const Color(0xFFF4FAFF) : blue,
@@ -5959,6 +6051,9 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
                   if (snap.hasError) {
                     return const Center(child: Text('ما بتقدروا تحكوا مع بعض هلأ 🚫'));
                   }
+                  if (!hiddenMessagesReady) {
+                    return const Center(child: CircularProgressIndicator());
+                  }
                   final from = since;
                   final wanted = searching ? searchKey(query.text) : '';
                   final docs = (snap.data?.docs ?? []).where((d) {
@@ -5967,7 +6062,7 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
                       return false;
                     }
                     return from == null || at == null || at.compareTo(from) > 0;
-                  }).toList();
+                  }).where((d) => !hiddenMessageIds.contains(d.id)).toList();
                   if (snap.hasData && docs.isEmpty && wanted.isNotEmpty) {
                     return const Center(child: Text('ما لقيت إشي 🔍'));
                   }
