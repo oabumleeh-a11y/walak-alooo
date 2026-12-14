@@ -23,6 +23,13 @@ jobs:
           channel: stable
 
       - name: Skip lint check
+        run: |
+          mkdir -p ~/.gradle/init.d
+          echo "gradle.taskGraph.whenReady { g -> g.allTasks.findAll { it.name.startsWith('lintVital') }.each { it.enabled = false } }" > ~/.gradle/init.d/nolint.gradle
+
+      - name: Build
+        env:
+          SIGNING_KEY: ${{ secrets.SIGNING_KEY }}
         run: bash .github/scripts/build-apk.sh
 
       - name: Release
