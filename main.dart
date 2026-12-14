@@ -4722,7 +4722,7 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
         await friendDoc(me, widget.uid).update({
           'last': '🚫 حذفت رسالة',
           'lastFrom': FieldValue.delete(),
-          });
+        });
       } catch (_) {}
     }
   }
@@ -5933,7 +5933,7 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
       'last': summary,
       'lastFrom': me,
       'lastAt': now,
-      };
+    };
     batch.set(messageRef, {
       ...content,
       'from': me,
@@ -6124,7 +6124,7 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
         final previewUpdate = {
           'last': 'تم حذف رسالة',
           'lastFrom': FieldValue.delete(),
-          };
+        };
         if (pointsToDeletedMessage(ownSnapshot.data())) {
           transaction.update(ownPreviewRef, previewUpdate);
         }
