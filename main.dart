@@ -4516,6 +4516,10 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
   late final CollectionReference<Map<String, dynamic>> messages;
   late final about = db.collection('users').doc(widget.uid).snapshots();
   late final Stream<QuerySnapshot<Map<String, dynamic>>> stream;
+  // The saved copy on the phone can be older than the server (a message removed meanwhile),
+  // so the first screen waits for the server, unless the phone is offline.
+  bool serverSeen = false;
+  bool tiredOfWaiting = false;
   late final StreamSubscription<DocumentSnapshot<Map<String, dynamic>>> reading;
   late final StreamSubscription<void> finished;
   late final StreamSubscription<PlayerState> playbackStateChange;
@@ -4558,6 +4562,9 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
         .orderBy('at', descending: true)
         .limit(100)
         .snapshots(includeMetadataChanges: true);
+    Future<void>.delayed(const Duration(milliseconds: 2500), () {
+      if (mounted && !serverSeen) setState(() => tiredOfWaiting = true);
+    });
     final mine = friendDoc(me, widget.uid);
     reading = mine.snapshots().listen((d) {
       if (((d.data()?['unread'] as num?) ?? 0) > 0) mine.update({'unread': 0});
@@ -6695,7 +6702,10 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
                   if (snap.hasError) {
                     return const Center(child: Text('ما بتقدروا تحكوا مع بعض هلأ 🚫'));
                   }
-                  if (!hiddenMessagesReady || !snap.hasData) {
+                  if (snap.hasData && !snap.data!.metadata.isFromCache) serverSeen = true;
+                  if (!hiddenMessagesReady ||
+                      !snap.hasData ||
+                      (!serverSeen && !tiredOfWaiting)) {
                     return const Center(child: CircularProgressIndicator());
                   }
                   final from = since;
