@@ -52,7 +52,7 @@ Future<void> deliveredFrom(String me, String other) async {
 @pragma('vm:entry-point')
 Future<void> onPush(RemoteMessage push) async {
   final sender = '${push.data['sender'] ?? ''}';
-  if (sender.isEmpty || push.data['action'] != null) return;
+  if (sender.isEmpty || push.data['action'] != null || push.data['group'] == '1') return;
   try {
     await Firebase.initializeApp(options: firebaseOptions);
     final user = FirebaseAuth.instance.currentUser ??
@@ -3357,6 +3357,9 @@ class _ChatsPageState extends State<ChatsPage> {
       .doc(me)
       .collection('friends')
       .snapshots(includeMetadataChanges: true);
+  late final myGroups =
+      db.collection('groups').where('members', arrayContains: me).snapshots();
+  late final groupSeen = db.collection('users').doc(me).collection('seen').snapshots();
   final Map<String, Stream<QuerySnapshot<Map<String, dynamic>>>> _statusFeeds = {};
 
   Stream<QuerySnapshot<Map<String, dynamic>>> statusFeed(String uid) =>
@@ -3439,6 +3442,11 @@ class _ChatsPageState extends State<ChatsPage> {
           action: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
+              IconButton(
+                tooltip: 'مجموعة جديدة',
+                onPressed: newGroup,
+                icon: const Icon(Icons.groups_rounded, size: 34, color: navy),
+              ),
               tileButton('search', 'دوّر صاحب', openSearch, 38, Colors.white),
               const SizedBox(width: 6),
               GestureDetector(
@@ -3512,15 +3520,112 @@ class _ChatsPageState extends State<ChatsPage> {
                   ),
                 );
               }
-              return ListView(
-                padding: EdgeInsets.zero,
-                children: [for (final d in docs) person(d.id, d.data())],
-              );
+              return mergedList(docs, when);
             },
           ),
         ),
       ],
     );
+  }
+
+  Widget mergedList(List<QueryDocumentSnapshot<Map<String, dynamic>>> docs,
+      int Function(Map<String, dynamic>) when) {
+    return StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
+      stream: myGroups,
+      builder: (context, groupSnap) => StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
+        stream: groupSeen,
+        builder: (context, seenSnap) {
+          final seen = {
+            for (final d in seenSnap.data?.docs ?? <QueryDocumentSnapshot<Map<String, dynamic>>>[])
+              d.id: d.data()['at'] as Timestamp?
+          };
+          final rows = <(int, Widget)>[
+            for (final d in docs) (when(d.data()), person(d.id, d.data())),
+            for (final g in groupSnap.data?.docs ?? <QueryDocumentSnapshot<Map<String, dynamic>>>[])
+              (when(g.data()), groupTile(g.id, g.data(), seen[g.id])),
+          ]..sort((a, b) => b.$1.compareTo(a.$1));
+          return ListView(
+            padding: EdgeInsets.zero,
+            children: [for (final r in rows) r.$2],
+          );
+        },
+      ),
+    );
+  }
+
+  Widget groupTile(String gid, Map<String, dynamic> data, Timestamp? seenAt) {
+    final name = '${data['name'] ?? 'مجموعة'}';
+    final lastAt = data['lastAt'] as Timestamp?;
+    final fresh = data['lastFrom'] != null &&
+        data['lastFrom'] != me &&
+        lastAt != null &&
+        (seenAt == null || lastAt.compareTo(seenAt) > 0);
+    final last = '${data['last'] ?? ''}';
+    final who = data['lastFrom'] == me
+        ? 'أنت: '
+        : ('${data['lastName'] ?? ''}'.isEmpty || data['lastFrom'] == null
+            ? ''
+            : '${data['lastName']}: ');
+    return Container(
+      margin: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+      decoration: BoxDecoration(
+        color: fresh ? const Color(0xFFFAFCFF) : Colors.white,
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(color: fresh ? const Color(0xFFD7E9FB) : const Color(0xFFE5EDF5)),
+        boxShadow: const [
+          BoxShadow(color: Color(0x0A20384D), blurRadius: 10, offset: Offset(0, 3)),
+        ],
+      ),
+      child: ListTile(
+        contentPadding: const EdgeInsets.symmetric(horizontal: 13, vertical: 6),
+        minVerticalPadding: 9,
+        leading: const CircleAvatar(
+            radius: 25, backgroundColor: blue, child: Icon(Icons.groups, color: Colors.white)),
+        title: Text(name,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+                fontSize: 16,
+                fontWeight: fresh ? FontWeight.w800 : FontWeight.w600,
+                color: navy)),
+        subtitle: Padding(
+          padding: const EdgeInsets.only(top: 3),
+          child: Text(who + last,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                  fontSize: 12,
+                  fontWeight: fresh ? FontWeight.w700 : FontWeight.normal,
+                  color: fresh ? ink : grey)),
+        ),
+        trailing: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          crossAxisAlignment: CrossAxisAlignment.end,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (lastAt != null)
+              Text(formatClock(lastAt.toDate()),
+                  style: const TextStyle(fontSize: 11, color: grey)),
+            if (fresh)
+              const Padding(
+                padding: EdgeInsets.only(top: 4),
+                child: CircleAvatar(radius: 6, backgroundColor: blue),
+              ),
+          ],
+        ),
+        onTap: () => Navigator.push(
+          context,
+          MaterialPageRoute(
+            builder: (_) =>
+                ChatRoom(contact: Contact(name, '', '', 0, blue, false), uid: gid, group: true),
+          ),
+        ),
+      ),
+    );
+  }
+
+  void newGroup() {
+    Navigator.push(context, MaterialPageRoute(builder: (_) => const NewGroupPage()));
   }
 
   Widget person(String uid, Map<String, dynamic> data) {
@@ -3769,6 +3874,358 @@ class _ChatsPageState extends State<ChatsPage> {
     } on FirebaseException catch (e) {
       show('ما زبط: ${e.code}');
     }
+  }
+}
+
+// ---------------------------------------------------------------- groups
+
+Color memberColor(String uid) {
+  const colors = [
+    Color(0xFF26A69A),
+    Color(0xFFEC407A),
+    Color(0xFF5C6BC0),
+    Color(0xFFEF6C00),
+    Color(0xFF8E24AA),
+    Color(0xFF2E7D32),
+  ];
+  return colors[uid.codeUnits.fold<int>(0, (a, b) => a + b) % colors.length];
+}
+
+class NewGroupPage extends StatefulWidget {
+  const NewGroupPage({super.key});
+
+  @override
+  State<NewGroupPage> createState() => _NewGroupPageState();
+}
+
+class _NewGroupPageState extends State<NewGroupPage> {
+  final me = FirebaseAuth.instance.currentUser!.uid;
+  final name = TextEditingController();
+  final picked = <String>{};
+  bool busy = false;
+
+  @override
+  void dispose() {
+    name.dispose();
+    super.dispose();
+  }
+
+  Future<void> create() async {
+    final title = name.text.trim();
+    if (title.isEmpty) return _say('اكتب اسم للمجموعة');
+    if (picked.isEmpty) return _say('اختار صاحب واحد على الأقل');
+    setState(() => busy = true);
+    final navigator = Navigator.of(context);
+    try {
+      final ref = db.collection('groups').doc();
+      await ref.set({
+        'name': title,
+        'admin': me,
+        'members': [me],
+        'createdAt': FieldValue.serverTimestamp(),
+        'last': 'تم إنشاء المجموعة',
+        'lastAt': FieldValue.serverTimestamp(),
+      });
+      // One at a time: the rules check that each one is really my friend.
+      for (final uid in picked) {
+        await ref.update({
+          'members': FieldValue.arrayUnion([uid]),
+          'adding': uid,
+        });
+      }
+      if (!mounted) return;
+      navigator.pushReplacement(MaterialPageRoute(
+        builder: (_) => ChatRoom(
+            contact: Contact(title, '', '', 0, blue, false), uid: ref.id, group: true),
+      ));
+    } on FirebaseException catch (e) {
+      if (mounted) setState(() => busy = false);
+      _say('ما زبط: ${e.code}');
+    }
+  }
+
+  void _say(String text) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(text)));
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: const Text('مجموعة جديدة 👥')),
+      body: Column(
+        children: [
+          Padding(
+            padding: const EdgeInsets.all(14),
+            child: TextField(
+              controller: name,
+              maxLength: 40,
+              decoration: const InputDecoration(
+                  labelText: 'اسم المجموعة', border: OutlineInputBorder()),
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+            child: Align(
+              alignment: AlignmentDirectional.centerStart,
+              child: Text('اختار الأعضاء (${picked.length} من 19)',
+                  style: const TextStyle(color: grey)),
+            ),
+          ),
+          Expanded(
+            child: StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
+              stream: db.collection('users').doc(me).collection('friends').snapshots(),
+              builder: (context, snap) {
+                final friends = [
+                  for (final d in snap.data?.docs ?? [])
+                    if (d.data()['status'] == 'friend') d
+                ];
+                if (!snap.hasData) return const Center(child: CircularProgressIndicator());
+                if (friends.isEmpty) {
+                  return const Center(child: Text('ما عندك أصحاب لسا 😢'));
+                }
+                return ListView(
+                  children: [
+                    for (final d in friends)
+                      CheckboxListTile(
+                        value: picked.contains(d.id),
+                        secondary: Avatar(
+                            Contact('${d.data()['name']}', '', '', 0, memberColor(d.id), false,
+                                uid: d.id),
+                            radius: 22),
+                        title: Text('${d.data()['name']}'),
+                        onChanged: busy
+                            ? null
+                            : (on) => setState(() {
+                                  if (on == true && picked.length < 19) {
+                                    picked.add(d.id);
+                                  } else {
+                                    picked.remove(d.id);
+                                  }
+                                }),
+                      ),
+                  ],
+                );
+              },
+            ),
+          ),
+          SafeArea(
+            child: Padding(
+              padding: const EdgeInsets.all(14),
+              child: SizedBox(
+                width: double.infinity,
+                height: 50,
+                child: FilledButton(
+                  onPressed: busy ? null : create,
+                  child: busy
+                      ? const SizedBox(
+                          width: 22,
+                          height: 22,
+                          child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
+                      : const Text('إنشاء المجموعة', style: TextStyle(fontSize: 17)),
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class GroupInfoPage extends StatelessWidget {
+  const GroupInfoPage(this.gid, {super.key});
+  final String gid;
+
+  DocumentReference<Map<String, dynamic>> get ref => db.collection('groups').doc(gid);
+
+  void say(BuildContext context, String text) {
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(text)));
+  }
+
+  Future<String?> ask(BuildContext context, String title, String start) async {
+    final field = TextEditingController(text: start);
+    final answer = await showDialog<String>(
+      context: context,
+      builder: (dialog) => AlertDialog(
+        title: Text(title),
+        content: TextField(controller: field, maxLength: 40, autofocus: true),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(dialog), child: const Text('إلغاء')),
+          TextButton(
+              onPressed: () => Navigator.pop(dialog, field.text.trim()),
+              child: const Text('حفظ')),
+        ],
+      ),
+    );
+    return answer == null || answer.isEmpty ? null : answer;
+  }
+
+  Future<bool> sure(BuildContext context, String title, String yes) async {
+    final answer = await showDialog<bool>(
+      context: context,
+      builder: (dialog) => AlertDialog(
+        title: Text(title),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(dialog, false), child: const Text('إلغاء')),
+          TextButton(
+              onPressed: () => Navigator.pop(dialog, true),
+              child: Text(yes, style: const TextStyle(color: Colors.red))),
+        ],
+      ),
+    );
+    return answer == true;
+  }
+
+  Future<void> run(BuildContext context, Future<void> Function() job) async {
+    try {
+      await job();
+    } on FirebaseException catch (e) {
+      if (context.mounted) say(context, 'ما زبط: ${e.code}');
+    }
+  }
+
+  Future<void> addMember(BuildContext context, List<String> members) async {
+    final me = FirebaseAuth.instance.currentUser!.uid;
+    if (members.length >= 20) return say(context, 'المجموعة وصلت 20 عضو');
+    final friends = await db.collection('users').doc(me).collection('friends').get();
+    final free = [
+      for (final d in friends.docs)
+        if (d.data()['status'] == 'friend' && !members.contains(d.id)) d
+    ];
+    if (!context.mounted) return;
+    if (free.isEmpty) return say(context, 'كل أصحابك بالمجموعة أصلاً');
+    final chosen = await showModalBottomSheet<String>(
+      context: context,
+      builder: (sheet) => SafeArea(
+        child: ListView(
+          shrinkWrap: true,
+          children: [
+            for (final d in free)
+              ListTile(
+                leading: Avatar(
+                    Contact('${d.data()['name']}', '', '', 0, memberColor(d.id), false,
+                        uid: d.id),
+                    radius: 20),
+                title: Text('${d.data()['name']}'),
+                onTap: () => Navigator.pop(sheet, d.id),
+              ),
+          ],
+        ),
+      ),
+    );
+    if (chosen == null || !context.mounted) return;
+    await run(context, () => ref.update({
+          'members': FieldValue.arrayUnion([chosen]),
+          'adding': chosen,
+        }));
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final me = FirebaseAuth.instance.currentUser!.uid;
+    return Scaffold(
+      appBar: AppBar(title: const Text('معلومات المجموعة')),
+      body: StreamBuilder<DocumentSnapshot<Map<String, dynamic>>>(
+        stream: ref.snapshots(),
+        builder: (context, snap) {
+          final data = snap.data?.data();
+          if (data == null) {
+            return const Center(child: Text('المجموعة مش موجودة'));
+          }
+          final admin = data['admin'] == me;
+          final members = List<String>.from(data['members'] as List? ?? const []);
+          return ListView(
+            children: [
+              ListTile(
+                leading: const CircleAvatar(
+                    radius: 26, backgroundColor: blue, child: Icon(Icons.groups, color: Colors.white)),
+                title: Text('${data['name']}',
+                    style: const TextStyle(fontSize: 19, fontWeight: FontWeight.w700)),
+                subtitle: Text('${members.length} أعضاء'),
+                trailing: admin
+                    ? IconButton(
+                        icon: const Icon(Icons.edit_outlined),
+                        onPressed: () async {
+                          final text = await ask(context, 'اسم المجموعة', '${data['name']}');
+                          if (text != null && context.mounted) {
+                            await run(context, () => ref.update({'name': text}));
+                          }
+                        })
+                    : null,
+              ),
+              if (admin)
+                ListTile(
+                  leading: const CircleAvatar(
+                      backgroundColor: surface, child: Icon(Icons.person_add_alt_1, color: blue)),
+                  title: const Text('ضيف عضو'),
+                  onTap: () => addMember(context, members),
+                ),
+              const Divider(),
+              for (final uid in members)
+                StreamBuilder<DocumentSnapshot<Map<String, dynamic>>>(
+                  stream: db.collection('users').doc(uid).snapshots(),
+                  builder: (context, user) {
+                    final name = '${user.data?.data()?['name'] ?? '...'}';
+                    return ListTile(
+                      leading: Avatar(Contact(name, '', '', 0, memberColor(uid), false, uid: uid),
+                          radius: 22),
+                      title: Text(uid == me ? '$name (أنت)' : name),
+                      subtitle: data['admin'] == uid ? const Text('مدير المجموعة 👑') : null,
+                      trailing: admin && uid != me
+                          ? IconButton(
+                              tooltip: 'شيله',
+                              icon: const Icon(Icons.remove_circle_outline, color: Colors.red),
+                              onPressed: () async {
+                                if (!await sure(context, 'تشيل $name من المجموعة؟', 'شيله')) {
+                                  return;
+                                }
+                                if (!context.mounted) return;
+                                await run(context, () => ref.update({
+                                      'members': FieldValue.arrayRemove([uid])
+                                    }));
+                              })
+                          : null,
+                    );
+                  },
+                ),
+              const Divider(),
+              if (!admin)
+                ListTile(
+                  leading: const Icon(Icons.exit_to_app, color: Colors.red),
+                  title: const Text('اطلع من المجموعة', style: TextStyle(color: Colors.red)),
+                  onTap: () async {
+                    if (!await sure(context, 'تطلع من المجموعة؟', 'اطلع')) return;
+                    if (!context.mounted) return;
+                    final navigator = Navigator.of(context);
+                    await run(context, () async {
+                      await ref.update({
+                        'members': FieldValue.arrayRemove([me])
+                      });
+                      navigator.popUntil((route) => route.isFirst);
+                    });
+                  },
+                ),
+              if (admin)
+                ListTile(
+                  leading: const Icon(Icons.delete_outline, color: Colors.red),
+                  title: const Text('احذف المجموعة', style: TextStyle(color: Colors.red)),
+                  subtitle: const Text('بتنحذف عند الكل'),
+                  onTap: () async {
+                    if (!await sure(context, 'تحذف المجموعة عند الكل؟', 'احذف')) return;
+                    if (!context.mounted) return;
+                    final navigator = Navigator.of(context);
+                    await run(context, () async {
+                      await ref.delete();
+                      navigator.popUntil((route) => route.isFirst);
+                    });
+                  },
+                ),
+            ],
+          );
+        },
+      ),
+    );
   }
 }
 
@@ -4487,9 +4944,12 @@ class _ClipMakerState extends State<ClipMaker> {
 }
 
 class ChatRoom extends StatefulWidget {
-  const ChatRoom({super.key, required this.contact, required this.uid, this.cleared});
+  const ChatRoom(
+      {super.key, required this.contact, required this.uid, this.cleared, this.group = false});
   final Contact contact;
+  // The friend's id, or the group's id when [group] is true.
   final String uid;
+  final bool group;
   final Timestamp? cleared;
 
   static String? open;
@@ -4514,7 +4974,29 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
   final recorder = AudioRecorder();
   final player = AudioPlayer();
   late final CollectionReference<Map<String, dynamic>> messages;
-  late final about = db.collection('users').doc(widget.uid).snapshots();
+  bool get isGroup => widget.group;
+  DocumentReference<Map<String, dynamic>> get groupRef =>
+      db.collection('groups').doc(widget.uid);
+  final Map<String, String> names = {};
+
+  String nameOf(Object? uid) =>
+      names['$uid'] ?? (isGroup ? 'عضو' : widget.contact.name);
+
+  Future<void> loadNames(List<String> members) async {
+    var changed = false;
+    for (final uid in members) {
+      if (names.containsKey(uid)) continue;
+      try {
+        final d = await db.collection('users').doc(uid).get();
+        names[uid] = '${d.data()?['name'] ?? 'عضو'}';
+        changed = true;
+      } catch (_) {}
+    }
+    if (changed && mounted) setState(() {});
+  }
+
+  late final about =
+      isGroup ? groupRef.snapshots() : db.collection('users').doc(widget.uid).snapshots();
   late final Stream<QuerySnapshot<Map<String, dynamic>>> stream;
   // The saved copy on the phone can be older than the server (a message removed meanwhile),
   // so the first screen waits for the server, unless the phone is offline.
@@ -4555,8 +5037,10 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
     inputFocus.addListener(handleInputFocus);
     unawaited(loadComposerPreferences());
     final ids = [me, widget.uid]..sort();
-    final chatId = ids.join('_');
-    messages = db.collection('chats').doc(chatId).collection('messages');
+    final chatId = isGroup ? widget.uid : ids.join('_');
+    messages = isGroup
+        ? groupRef.collection('messages')
+        : db.collection('chats').doc(chatId).collection('messages');
     unawaited(loadHiddenMessages(chatId));
     stream = messages
         .orderBy('at', descending: true)
@@ -4565,10 +5049,19 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
     Future<void>.delayed(const Duration(milliseconds: 2500), () {
       if (mounted && !serverSeen) setState(() => tiredOfWaiting = true);
     });
-    final mine = friendDoc(me, widget.uid);
-    reading = mine.snapshots().listen((d) {
-      if (((d.data()?['unread'] as num?) ?? 0) > 0) mine.update({'unread': 0});
-    });
+    if (isGroup) {
+      final seenRef = db.collection('users').doc(me).collection('seen').doc(widget.uid);
+      reading = groupRef.snapshots().listen((d) {
+        unawaited(loadNames(List<String>.from(d.data()?['members'] as List? ?? const [])));
+        // The chat is open, so everything in it counts as seen.
+        seenRef.set({'at': FieldValue.serverTimestamp()}).catchError((Object _) {});
+      }, onError: (_) {});
+    } else {
+      final mine = friendDoc(me, widget.uid);
+      reading = mine.snapshots().listen((d) {
+        if (((d.data()?['unread'] as num?) ?? 0) > 0) mine.update({'unread': 0});
+      });
+    }
     reacting = messages.orderBy('at', descending: true).limit(100).snapshots().listen((snap) {
       var deletionChanged = false;
       var locallyStoredNewDeletion = false;
@@ -4706,7 +5199,7 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
       if (mounted) setState(() => hiddenMessageIds.remove(id));
       return show('ما قدرت أحذفها من جهازك: $error');
     }
-    if (wasLatest) {
+    if (wasLatest && !isGroup) {
       try {
         await friendDoc(me, widget.uid).update({
           'last': '🚫 حذفت رسالة',
@@ -4719,6 +5212,7 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
   // Only while the chat is really on screen. Update receipts together so
   // they do not appear one-by-one when several messages arrive at once.
   Future<void> markRead() async {
+    if (isGroup) return;
     final state = WidgetsBinding.instance.lifecycleState;
     if (!mounted || (state != null && state != AppLifecycleState.resumed)) return;
 
@@ -4793,6 +5287,10 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
   }
 
   void openProfile() {
+    if (isGroup) {
+      Navigator.push(context, MaterialPageRoute(builder: (_) => GroupInfoPage(widget.uid)));
+      return;
+    }
     Navigator.push(
         context, MaterialPageRoute(builder: (_) => PersonPage(widget.contact, widget.uid)));
   }
@@ -5681,8 +6179,9 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
     if (draft.send) await sendOwnClip(draft.data);
   }
 
-  late final files =
-      db.collection('chats').doc(([me, widget.uid]..sort()).join('_')).collection('files');
+  late final files = isGroup
+      ? groupRef.collection('files')
+      : db.collection('chats').doc(([me, widget.uid]..sort()).join('_')).collection('files');
   double? uploading;
   final loading = <String>{};
 
@@ -5955,20 +6454,26 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
       'last': summary,
       'lastFrom': me,
       'lastAt': now,
+      if (isGroup) 'lastName': names[me] ?? '',
     };
     batch.set(messageRef, {
       ...content,
       'from': me,
       'at': now,
-      'got': false,
+      if (!isGroup) 'got': false,
       if (reply != null) 'reply': preview(reply),
       if (reply != null) 'replyFrom': reply['from'],
     });
-    batch.update(friendDoc(me, widget.uid), last);
-    batch.update(friendDoc(widget.uid, me), {...last, 'unread': FieldValue.increment(1)});
+    if (isGroup) {
+      batch.update(groupRef, last);
+    } else {
+      batch.update(friendDoc(me, widget.uid), last);
+      batch.update(friendDoc(widget.uid, me), {...last, 'unread': FieldValue.increment(1)});
+    }
     try {
       await batch.commit();
-      unawaited(server('notify', {'to': widget.uid, 'messageId': messageRef.id}));
+      unawaited(server(isGroup ? 'notifyGroup' : 'notify',
+          {'to': widget.uid, 'messageId': messageRef.id}));
     } on FirebaseException catch (e) {
       show('ما انبعتت: ${e.code}');
     }
@@ -6119,14 +6624,16 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
     }
 
     // Tell the recipient device to remove this exact message's notification.
-    unawaited(server('cancelNotification', {
+    unawaited(server(isGroup ? 'cancelGroup' : 'cancelNotification', {
       'to': widget.uid,
       'messageId': id,
     }));
 
     // The rules let me read only my own copy of the chat preview. Both copies were
     // written together, so mine tells whether this was the last message.
-    try {
+    if (isGroup) {
+      await groupPreview(id, message);
+    } else try {
       final ownRef = friendDoc(me, widget.uid);
       final otherRef = friendDoc(widget.uid, me);
       final latestAt = (await ownRef.get()).data()?['lastAt'] as Timestamp?;
@@ -6152,6 +6659,24 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
           await deleteParts(files.doc(file).collection('parts'));
         } catch (_) {}
       }());
+    }
+  }
+
+  Future<void> groupPreview(String id, Map<String, dynamic> message) async {
+    try {
+      final latestAt = (await groupRef.get()).data()?['lastAt'] as Timestamp?;
+      final sentAt = message['at'] as Timestamp?;
+      final wasLast = (latestDocs.isNotEmpty && latestDocs.first.id == id) ||
+          (latestAt != null && sentAt != null && latestAt.compareTo(sentAt) == 0);
+      if (wasLast) {
+        await groupRef.update({
+          'last': 'تم حذف رسالة',
+          'lastFrom': FieldValue.delete(),
+          'lastName': FieldValue.delete(),
+        });
+      }
+    } catch (error) {
+      debugPrint('Could not refresh the group preview: $error');
     }
   }
 
@@ -6264,6 +6789,9 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
   }
 
   Widget ticks(Map<String, dynamic> m, bool pending) {
+    if (isGroup) {
+      return Icon(pending ? Icons.access_time : Icons.done, size: 17, color: grey);
+    }
     final read = m['read'] == true;
     final got = read || m['got'] == true;
     return Icon(
@@ -6324,6 +6852,15 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 mainAxisSize: MainAxisSize.min,
                 children: [
+                  if (isGroup && !mine && !removed)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 3),
+                      child: Text(nameOf(m['from']),
+                          style: TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w700,
+                              color: memberColor('${m['from']}'))),
+                    ),
                   if (removed)
                     Row(
                       mainAxisSize: MainAxisSize.min,
@@ -6344,7 +6881,7 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
                         border: BorderDirectional(start: BorderSide(color: color, width: 3)),
                       ),
                       child: Text(
-                        '${m['replyFrom'] == me ? 'أنت' : widget.contact.name}: ${m['reply']}',
+                        '${m['replyFrom'] == me ? 'أنت' : nameOf(m['replyFrom'])}: ${m['reply']}',
                         maxLines: 2,
                         overflow: TextOverflow.ellipsis,
                         style: TextStyle(fontSize: 13, color: color.withAlpha(190)),
@@ -6634,15 +7171,34 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
                       padding: const EdgeInsets.all(3),
                       decoration:
                           const BoxDecoration(color: lightNavy, shape: BoxShape.circle),
-                      child: Active(widget.uid,
-                          builder: (context, online, _) =>
-                              dotted(Avatar(c, radius: 22), online)),
+                      child: isGroup
+                          ? const CircleAvatar(
+                              radius: 22,
+                              backgroundColor: blue,
+                              child: Icon(Icons.groups, color: Colors.white))
+                          : Active(widget.uid,
+                              builder: (context, online, _) =>
+                                  dotted(Avatar(c, radius: 22), online)),
                     ),
                     const SizedBox(width: 8),
                     Expanded(
                       child: StreamBuilder<DocumentSnapshot<Map<String, dynamic>>>(
                         stream: about,
                         builder: (context, snap) {
+                          if (isGroup) {
+                            final g = snap.data?.data();
+                            final count = (g?['members'] as List?)?.length ?? 0;
+                            return Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text('${g?['name'] ?? c.name}',
+                                    overflow: TextOverflow.ellipsis,
+                                    style: const TextStyle(fontSize: 18)),
+                                Text('$count أعضاء',
+                                    style: const TextStyle(fontSize: 12, color: grey)),
+                              ],
+                            );
+                          }
                           final bio = '${snap.data?.data()?['bio'] ?? ''}';
                           return Active(
                             widget.uid,
@@ -6673,9 +7229,11 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
                 ),
               ),
               actions: [
-                tileButton('phone', 'صوت', () => soon(context, 'المكالمات'), 32, Colors.white),
-                tileButton(
-                    'videocam', 'فيديو', () => soon(context, 'مكالمات الفيديو'), 32, Colors.white),
+                if (!isGroup) ...[
+                  tileButton('phone', 'صوت', () => soon(context, 'المكالمات'), 32, Colors.white),
+                  tileButton('videocam', 'فيديو', () => soon(context, 'مكالمات الفيديو'), 32,
+                      Colors.white),
+                ],
                 PopupMenuButton<String>(
                   onSelected: (choice) {
                     if (choice == 'profile') openProfile();
@@ -6683,7 +7241,12 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
                     if (choice == 'clear') clearChat();
                     if (choice == 'block') block();
                   },
-                  itemBuilder: (_) => const [
+                  itemBuilder: (_) => isGroup
+                      ? const [
+                          PopupMenuItem(value: 'profile', child: Text('معلومات المجموعة')),
+                          PopupMenuItem(value: 'search', child: Text('بحث')),
+                        ]
+                      : const [
                     PopupMenuItem(value: 'profile', child: Text('عرض الملف الشخصي')),
                     PopupMenuItem(value: 'search', child: Text('بحث')),
                     PopupMenuItem(value: 'clear', child: Text('مسح محتوى الدردشة')),
