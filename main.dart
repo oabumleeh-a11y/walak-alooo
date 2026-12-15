@@ -1625,6 +1625,11 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   final again = <String>{};
   bool first = true;
   late final StreamSubscription<QuerySnapshot<Map<String, dynamic>>> alerts;
+  late final StreamSubscription<QuerySnapshot<Map<String, dynamic>>> groupAlerts;
+  late final StreamSubscription<QuerySnapshot<Map<String, dynamic>>> muteList;
+  final groupAt = <String, int>{};
+  final mutedGroups = <String>{};
+  bool groupFirst = true;
 
   @override
   void initState() {
@@ -1640,6 +1645,43 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       final state = WidgetsBinding.instance.lifecycleState;
       if (state == null || state == AppLifecycleState.resumed) Presence.beat(true);
     });
+    muteList = db.collection('users').doc(me).collection('seen').snapshots().listen((snap) {
+      mutedGroups
+        ..clear()
+        ..addAll([
+          for (final d in snap.docs)
+            if (d.data()['muted'] == true) d.id
+        ]);
+    }, onError: (_) {});
+    groupAlerts = db
+        .collection('groups')
+        .where('members', arrayContains: me)
+        .snapshots()
+        .listen((snap) {
+      final state = WidgetsBinding.instance.lifecycleState;
+      final watching = (state == null || state == AppLifecycleState.resumed) &&
+          DateTime.now().isAfter(quietUntil);
+      for (final d in snap.docs) {
+        final data = d.data();
+        final at = (data['lastAt'] as Timestamp?)?.millisecondsSinceEpoch ?? 0;
+        final before = groupAt[d.id];
+        groupAt[d.id] = at;
+        if (groupFirst || before == null || at <= before) continue;
+        if (data['lastFrom'] == null || data['lastFrom'] == me) continue;
+        if (!watching || mutedGroups.contains(d.id)) continue;
+        final open = ChatRoom.open == d.id;
+        Sfx.play(open ? 'chat_in' : 'receive');
+        HapticFeedback.vibrate();
+        if (!open && mounted) {
+          final who = '${data['lastName'] ?? ''}';
+          ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+            behavior: SnackBarBehavior.floating,
+            content: Text('💬 ${data['name']}: ${who.isEmpty ? '' : '$who: '}${data['last']}'),
+          ));
+        }
+      }
+      groupFirst = false;
+    }, onError: (_) {});
     alerts = db.collection('users').doc(me).collection('friends').snapshots().listen((snap) {
       for (final d in snap.docs) {
         final data = d.data();
@@ -1716,6 +1758,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       photo.cancel();
     }
     alerts.cancel();
+    groupAlerts.cancel();
+    muteList.cancel();
     privacy.cancel();
     heart?.cancel();
     WidgetsBinding.instance.removeObserver(this);
@@ -3537,7 +3581,7 @@ class _ChatsPageState extends State<ChatsPage> {
         builder: (context, seenSnap) {
           final seen = {
             for (final d in seenSnap.data?.docs ?? <QueryDocumentSnapshot<Map<String, dynamic>>>[])
-              d.id: d.data()['at'] as Timestamp?
+              d.id: d.data()
           };
           final rows = <(int, Widget)>[
             for (final d in docs) (when(d.data()), person(d.id, d.data())),
@@ -3553,15 +3597,22 @@ class _ChatsPageState extends State<ChatsPage> {
     );
   }
 
-  Widget groupTile(String gid, Map<String, dynamic> data, Timestamp? seenAt) {
+  Widget groupTile(String gid, Map<String, dynamic> data, Map<String, dynamic>? mine) {
+    final seenAt = mine?['at'] as Timestamp?;
+    final cleared = mine?['cleared'] as Timestamp?;
+    final muted = mine?['muted'] == true;
     final name = '${data['name'] ?? 'مجموعة'}';
     final lastAt = data['lastAt'] as Timestamp?;
-    final fresh = data['lastFrom'] != null &&
+    final hidden = cleared != null && (lastAt == null || lastAt.compareTo(cleared) <= 0);
+    final fresh = !hidden &&
+        data['lastFrom'] != null &&
         data['lastFrom'] != me &&
         lastAt != null &&
         (seenAt == null || lastAt.compareTo(seenAt) > 0);
-    final last = '${data['last'] ?? ''}';
-    final who = data['lastFrom'] == me
+    final last = hidden ? '' : '${data['last'] ?? ''}';
+    final who = hidden
+        ? ''
+        : data['lastFrom'] == me
         ? 'أنت: '
         : ('${data['lastName'] ?? ''}'.isEmpty || data['lastFrom'] == null
             ? ''
@@ -3579,8 +3630,7 @@ class _ChatsPageState extends State<ChatsPage> {
       child: ListTile(
         contentPadding: const EdgeInsets.symmetric(horizontal: 13, vertical: 6),
         minVerticalPadding: 9,
-        leading: const CircleAvatar(
-            radius: 25, backgroundColor: blue, child: Icon(Icons.groups, color: Colors.white)),
+        leading: GroupAvatar(data['photo'] as Blob?, radius: 25),
         title: Text(name,
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
@@ -3607,17 +3657,30 @@ class _ChatsPageState extends State<ChatsPage> {
               Text(formatClock(lastAt.toDate()),
                   style: const TextStyle(fontSize: 11, color: grey)),
             if (fresh)
+              Padding(
+                padding: const EdgeInsets.only(top: 4),
+                child: GroupCount(
+                  gid: gid,
+                  since: seenAt,
+                  stamp: lastAt.millisecondsSinceEpoch,
+                  muted: muted,
+                ),
+              )
+            else if (muted)
               const Padding(
                 padding: EdgeInsets.only(top: 4),
-                child: CircleAvatar(radius: 6, backgroundColor: blue),
+                child: Icon(Icons.notifications_off_outlined, size: 16, color: grey),
               ),
           ],
         ),
         onTap: () => Navigator.push(
           context,
           MaterialPageRoute(
-            builder: (_) =>
-                ChatRoom(contact: Contact(name, '', '', 0, blue, false), uid: gid, group: true),
+            builder: (_) => ChatRoom(
+                contact: Contact(name, '', '', 0, blue, false),
+                uid: gid,
+                group: true,
+                cleared: cleared),
           ),
         ),
       ),
@@ -3921,6 +3984,7 @@ class _NewGroupPageState extends State<NewGroupPage> {
       await ref.set({
         'name': title,
         'admin': me,
+        'admins': [me],
         'members': [me],
         'createdAt': FieldValue.serverTimestamp(),
         'last': 'تم إنشاء المجموعة',
@@ -4033,6 +4097,85 @@ class _NewGroupPageState extends State<NewGroupPage> {
   }
 }
 
+class GroupAvatar extends StatelessWidget {
+  const GroupAvatar(this.photo, {super.key, this.radius = 25});
+  final Blob? photo;
+  final double radius;
+
+  @override
+  Widget build(BuildContext context) => CircleAvatar(
+        radius: radius,
+        backgroundColor: blue,
+        backgroundImage: photo == null ? null : MemoryImage(photo!.bytes),
+        child: photo == null ? Icon(Icons.groups, color: Colors.white, size: radius) : null,
+      );
+}
+
+// How many messages came after the last time I had the group open.
+class GroupCount extends StatefulWidget {
+  const GroupCount(
+      {super.key,
+      required this.gid,
+      required this.since,
+      required this.stamp,
+      required this.muted});
+  final String gid;
+  final Timestamp? since;
+  final int stamp;
+  final bool muted;
+
+  @override
+  State<GroupCount> createState() => _GroupCountState();
+}
+
+class _GroupCountState extends State<GroupCount> {
+  late Future<int> count;
+
+  void load() {
+    final since = widget.since;
+    count = since == null
+        ? Future.value(1)
+        : db
+            .collection('groups')
+            .doc(widget.gid)
+            .collection('messages')
+            .where('at', isGreaterThan: since)
+            .count()
+            .get()
+            .then<int>((r) => r.count ?? 1)
+            .catchError((Object _) => 1);
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    load();
+  }
+
+  @override
+  void didUpdateWidget(GroupCount old) {
+    super.didUpdateWidget(old);
+    if (old.stamp != widget.stamp || old.since != widget.since) load();
+  }
+
+  @override
+  Widget build(BuildContext context) => FutureBuilder<int>(
+        future: count,
+        builder: (context, snap) {
+          final n = snap.data ?? 1;
+          return CircleAvatar(
+            radius: 11,
+            backgroundColor: widget.muted ? grey : blue,
+            child: Text(n > 99 ? '99+' : '$n',
+                style: const TextStyle(fontSize: 10, color: Colors.white)),
+          );
+        },
+      );
+}
+
+List<String> adminsOf(Map<String, dynamic> group) =>
+    List<String>.from((group['admins'] as List?) ?? [group['admin']]);
+
 class GroupInfoPage extends StatelessWidget {
   const GroupInfoPage(this.gid, {super.key});
   final String gid;
@@ -4085,6 +4228,20 @@ class GroupInfoPage extends StatelessWidget {
     }
   }
 
+  Future<void> changePhoto(BuildContext context) async {
+    try {
+      final picked = await ImagePicker().pickImage(
+          source: ImageSource.gallery, maxWidth: 256, maxHeight: 256, imageQuality: 70);
+      if (picked == null) return;
+      final bytes = await picked.readAsBytes();
+      if (!context.mounted) return;
+      if (bytes.length > 200000) return say(context, 'الصورة كبيرة كتير، جرّب غيرها 🐘');
+      await run(context, () => ref.update({'photo': Blob(bytes)}));
+    } catch (_) {
+      if (context.mounted) say(context, 'ما قدرت أفتح الصور');
+    }
+  }
+
   Future<void> addMember(BuildContext context, List<String> members) async {
     final me = FirebaseAuth.instance.currentUser!.uid;
     if (members.length >= 20) return say(context, 'المجموعة وصلت 20 عضو');
@@ -4121,9 +4278,50 @@ class GroupInfoPage extends StatelessWidget {
         }));
   }
 
+  Future<void> manage(BuildContext context, Map<String, dynamic> data, String uid,
+      String name) async {
+    final admins = adminsOf(data);
+    final isAdmin = admins.contains(uid);
+    final choice = await showModalBottomSheet<String>(
+      context: context,
+      builder: (sheet) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ListTile(title: Text(name, style: const TextStyle(fontWeight: FontWeight.w700))),
+            ListTile(
+              leading: Icon(isAdmin ? Icons.remove_moderator_outlined : Icons.shield_outlined),
+              title: Text(isAdmin ? 'شيل منه الإدارة' : 'خليه مدير'),
+              onTap: () => Navigator.pop(sheet, 'admin'),
+            ),
+            ListTile(
+              leading: const Icon(Icons.person_remove_outlined, color: Colors.red),
+              title: const Text('شيله من المجموعة', style: TextStyle(color: Colors.red)),
+              onTap: () => Navigator.pop(sheet, 'remove'),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (choice == null || !context.mounted) return;
+    if (choice == 'admin') {
+      final next = isAdmin ? admins.where((a) => a != uid).toList() : [...admins, uid];
+      if (next.isEmpty) return say(context, 'لازم يضل مدير واحد على الأقل');
+      await run(context, () => ref.update({'admins': next}));
+    } else {
+      if (!await sure(context, 'تشيل $name من المجموعة؟', 'شيله')) return;
+      if (!context.mounted) return;
+      await run(context, () => ref.update({
+            'members': FieldValue.arrayRemove([uid]),
+            if (isAdmin) 'admins': admins.where((a) => a != uid).toList(),
+          }));
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final me = FirebaseAuth.instance.currentUser!.uid;
+    final mine = db.collection('users').doc(me).collection('seen').doc(gid);
     return Scaffold(
       appBar: AppBar(title: const Text('معلومات المجموعة')),
       body: StreamBuilder<DocumentSnapshot<Map<String, dynamic>>>(
@@ -4133,16 +4331,36 @@ class GroupInfoPage extends StatelessWidget {
           if (data == null) {
             return const Center(child: Text('المجموعة مش موجودة'));
           }
-          final admin = data['admin'] == me;
+          final admins = adminsOf(data);
+          final admin = admins.contains(me);
           final members = List<String>.from(data['members'] as List? ?? const []);
           return ListView(
             children: [
+              const SizedBox(height: 14),
+              Center(
+                child: GestureDetector(
+                  onTap: admin ? () => changePhoto(context) : null,
+                  child: Stack(
+                    children: [
+                      GroupAvatar(data['photo'] as Blob?, radius: 48),
+                      if (admin)
+                        const PositionedDirectional(
+                          end: 0,
+                          bottom: 0,
+                          child: CircleAvatar(
+                              radius: 15,
+                              backgroundColor: Colors.white,
+                              child: Icon(Icons.photo_camera, size: 18, color: blue)),
+                        ),
+                    ],
+                  ),
+                ),
+              ),
               ListTile(
-                leading: const CircleAvatar(
-                    radius: 26, backgroundColor: blue, child: Icon(Icons.groups, color: Colors.white)),
                 title: Text('${data['name']}',
-                    style: const TextStyle(fontSize: 19, fontWeight: FontWeight.w700)),
-                subtitle: Text('${members.length} أعضاء'),
+                    textAlign: TextAlign.center,
+                    style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w700)),
+                subtitle: Text('${members.length} أعضاء', textAlign: TextAlign.center),
                 trailing: admin
                     ? IconButton(
                         icon: const Icon(Icons.edit_outlined),
@@ -4153,6 +4371,20 @@ class GroupInfoPage extends StatelessWidget {
                           }
                         })
                     : null,
+              ),
+              StreamBuilder<DocumentSnapshot<Map<String, dynamic>>>(
+                stream: mine.snapshots(),
+                builder: (context, state) {
+                  final muted = state.data?.data()?['muted'] == true;
+                  return SwitchListTile(
+                    value: muted,
+                    secondary: Icon(muted ? Icons.notifications_off_outlined : Icons.notifications_none),
+                    title: const Text('كتم الإشعارات'),
+                    subtitle: const Text('بس لو حدا ذكرك بـ @ بيوصلك إشعار'),
+                    onChanged: (on) => run(context,
+                        () => mine.set({'muted': on}, SetOptions(merge: true))),
+                  );
+                },
               ),
               if (admin)
                 ListTile(
@@ -4171,41 +4403,36 @@ class GroupInfoPage extends StatelessWidget {
                       leading: Avatar(Contact(name, '', '', 0, memberColor(uid), false, uid: uid),
                           radius: 22),
                       title: Text(uid == me ? '$name (أنت)' : name),
-                      subtitle: data['admin'] == uid ? const Text('مدير المجموعة 👑') : null,
+                      subtitle: admins.contains(uid) ? const Text('مدير 👑') : null,
                       trailing: admin && uid != me
                           ? IconButton(
-                              tooltip: 'شيله',
-                              icon: const Icon(Icons.remove_circle_outline, color: Colors.red),
-                              onPressed: () async {
-                                if (!await sure(context, 'تشيل $name من المجموعة؟', 'شيله')) {
-                                  return;
-                                }
-                                if (!context.mounted) return;
-                                await run(context, () => ref.update({
-                                      'members': FieldValue.arrayRemove([uid])
-                                    }));
-                              })
+                              tooltip: 'خيارات',
+                              icon: const Icon(Icons.more_vert),
+                              onPressed: () => manage(context, data, uid, name))
                           : null,
                     );
                   },
                 ),
               const Divider(),
-              if (!admin)
-                ListTile(
-                  leading: const Icon(Icons.exit_to_app, color: Colors.red),
-                  title: const Text('اطلع من المجموعة', style: TextStyle(color: Colors.red)),
-                  onTap: () async {
-                    if (!await sure(context, 'تطلع من المجموعة؟', 'اطلع')) return;
-                    if (!context.mounted) return;
-                    final navigator = Navigator.of(context);
-                    await run(context, () async {
-                      await ref.update({
-                        'members': FieldValue.arrayRemove([me])
-                      });
-                      navigator.popUntil((route) => route.isFirst);
+              ListTile(
+                leading: const Icon(Icons.exit_to_app, color: Colors.red),
+                title: const Text('اطلع من المجموعة', style: TextStyle(color: Colors.red)),
+                onTap: () async {
+                  if (admin && admins.length == 1) {
+                    return say(context, 'إنت المدير الوحيد، عيّن مدير ثاني قبل ما تطلع');
+                  }
+                  if (!await sure(context, 'تطلع من المجموعة؟', 'اطلع')) return;
+                  if (!context.mounted) return;
+                  final navigator = Navigator.of(context);
+                  await run(context, () async {
+                    await ref.update({
+                      'members': FieldValue.arrayRemove([me]),
+                      if (admin) 'admins': admins.where((a) => a != me).toList(),
                     });
-                  },
-                ),
+                    navigator.popUntil((route) => route.isFirst);
+                  });
+                },
+              ),
               if (admin)
                 ListTile(
                   leading: const Icon(Icons.delete_outline, color: Colors.red),
@@ -4978,6 +5205,11 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
   DocumentReference<Map<String, dynamic>> get groupRef =>
       db.collection('groups').doc(widget.uid);
   final Map<String, String> names = {};
+  Blob? groupPhoto;
+  List<String> groupMembers = const [];
+  StreamSubscription<DocumentSnapshot<Map<String, dynamic>>>? seenSub;
+  DocumentReference<Map<String, dynamic>> get seenRef =>
+      db.collection('users').doc(me).collection('seen').doc(widget.uid);
 
   String nameOf(Object? uid) =>
       names['$uid'] ?? (isGroup ? 'عضو' : widget.contact.name);
@@ -5050,11 +5282,25 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
       if (mounted && !serverSeen) setState(() => tiredOfWaiting = true);
     });
     if (isGroup) {
-      final seenRef = db.collection('users').doc(me).collection('seen').doc(widget.uid);
       reading = groupRef.snapshots().listen((d) {
-        unawaited(loadNames(List<String>.from(d.data()?['members'] as List? ?? const [])));
+        final list = List<String>.from(d.data()?['members'] as List? ?? const []);
+        unawaited(loadNames(list));
+        if (mounted) {
+          setState(() {
+            groupMembers = list;
+            groupPhoto = d.data()?['photo'] as Blob?;
+          });
+        }
         // The chat is open, so everything in it counts as seen.
-        seenRef.set({'at': FieldValue.serverTimestamp()}).catchError((Object _) {});
+        seenRef
+            .set({'at': FieldValue.serverTimestamp()}, SetOptions(merge: true))
+            .catchError((Object _) {});
+      }, onError: (_) {});
+      seenSub = seenRef.snapshots().listen((d) {
+        final cut = d.data()?['cleared'] as Timestamp?;
+        if (cut != null && (since == null || cut.compareTo(since!) > 0) && mounted) {
+          setState(() => since = cut);
+        }
       }, onError: (_) {});
     } else {
       final mine = friendDoc(me, widget.uid);
@@ -5212,7 +5458,7 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
   // Only while the chat is really on screen. Update receipts together so
   // they do not appear one-by-one when several messages arrive at once.
   Future<void> markRead() async {
-    if (isGroup) return;
+    if (isGroup) return markReadGroup();
     final state = WidgetsBinding.instance.lifecycleState;
     if (!mounted || (state != null && state != AppLifecycleState.resumed)) return;
 
@@ -5272,6 +5518,7 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
     playbackPosition.dispose();
     playbackDuration.dispose();
     reacting.cancel();
+    seenSub?.cancel();
     recorder.dispose();
     player.dispose();
     inputFocus.removeListener(handleInputFocus);
@@ -5314,6 +5561,15 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
 
   Future<void> clearChat() async {
     if (!await sure('تمسح المحادثة؟ 🧹', 'بتنمسح من عندك بس.', 'امسح')) return;
+    if (isGroup) {
+      try {
+        await seenRef.set({'cleared': FieldValue.serverTimestamp()}, SetOptions(merge: true));
+        if (mounted) setState(() => since = Timestamp.now());
+      } on FirebaseException catch (e) {
+        show('ما زبط: ${e.code}');
+      }
+      return;
+    }
     try {
       await friendDoc(me, widget.uid).update({
         'cleared': FieldValue.serverTimestamp(),
@@ -6483,7 +6739,8 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
     final text = input.text.trim();
     if (text.isEmpty) return;
     input.clear();
-    deliver(text, {'text': text});
+    final tagged = mentionIds(text);
+    deliver(text, {'text': text, if (tagged.isNotEmpty) 'mentions': tagged});
   }
 
   Future<void> startRecording() async {
@@ -6728,6 +6985,15 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
                 setState(() => replying = m);
               },
             ),
+            if (isGroup && m['from'] == me)
+              ListTile(
+                leading: const Icon(Icons.visibility_outlined),
+                title: const Text('مين شافها؟'),
+                onTap: () {
+                  Navigator.pop(sheet);
+                  whoSaw(m);
+                },
+              ),
             if (m['clip'] == 'custom' || m['sticker'] == 'custom')
               ListTile(
                 leading: const Icon(Icons.star, color: Colors.amber),
@@ -6788,9 +7054,151 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
     );
   }
 
+  Future<void> markReadGroup() async {
+    final state = WidgetsBinding.instance.lifecycleState;
+    if (!mounted || (state != null && state != AppLifecycleState.resumed)) return;
+    final pending = latestDocs.where((d) {
+      final x = d.data();
+      return x['from'] != me &&
+          x['deleted'] != true &&
+          !((x['seenBy'] as List?) ?? const []).contains(me) &&
+          !marked.contains(d.id);
+    }).toList();
+    if (pending.isEmpty) return;
+    marked.addAll(pending.map((d) => d.id));
+    final batch = db.batch();
+    for (final d in pending) {
+      batch.update(d.reference, {
+        'seenBy': FieldValue.arrayUnion([me])
+      });
+    }
+    try {
+      await batch.commit();
+    } catch (error) {
+      debugPrint('Could not mark group messages as seen: $error');
+    }
+  }
+
+  void whoSaw(Map<String, dynamic> m) {
+    final ids = List<String>.from((m['seenBy'] as List?) ?? const []);
+    showDialog<void>(
+      context: context,
+      builder: (dialog) => AlertDialog(
+        title: const Text('شاهدها'),
+        content: ids.isEmpty
+            ? const Text('لسا ما حدا شافها')
+            : Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [for (final id in ids) Text(nameOf(id))],
+              ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(dialog), child: const Text('تمام')),
+        ],
+      ),
+    );
+  }
+
+  List<String> mentionIds(String text) => !isGroup
+      ? const []
+      : [
+          for (final e in names.entries)
+            if (e.key != me && text.contains('@${e.value}')) e.key
+        ];
+
+  Widget mentionText(String text, Color color, bool mine) {
+    final style = TextStyle(fontSize: 16, color: color);
+    if (!isGroup || !text.contains('@')) return Text(text, style: style);
+    final tags = [for (final n in names.values) '@$n']
+      ..sort((a, b) => b.length.compareTo(a.length));
+    final spans = <InlineSpan>[];
+    var i = 0;
+    var plain = 0;
+    while (i < text.length) {
+      String? hit;
+      if (text[i] == '@') {
+        for (final t in tags) {
+          if (text.startsWith(t, i)) {
+            hit = t;
+            break;
+          }
+        }
+      }
+      if (hit == null) {
+        i++;
+        continue;
+      }
+      if (plain < i) spans.add(TextSpan(text: text.substring(plain, i)));
+      spans.add(TextSpan(
+          text: hit,
+          style: TextStyle(
+              fontWeight: FontWeight.w800,
+              color: mine ? Colors.white : blue,
+              decoration: mine ? TextDecoration.underline : null)));
+      i += hit.length;
+      plain = i;
+    }
+    if (plain < text.length) spans.add(TextSpan(text: text.substring(plain)));
+    return Text.rich(TextSpan(style: style, children: spans));
+  }
+
+  // Names of the members that match what is being typed after an @.
+  Widget mentionBar() {
+    return ValueListenableBuilder<TextEditingValue>(
+      valueListenable: input,
+      builder: (context, value, _) {
+        final text = value.text;
+        final cursor = value.selection.baseOffset;
+        if (cursor < 0 || cursor > text.length) return const SizedBox.shrink();
+        final before = text.substring(0, cursor);
+        final found = RegExp(r'(^|\s)@([^\s@]*)$').firstMatch(before);
+        if (found == null) return const SizedBox.shrink();
+        final typed = found.group(2)!;
+        final list = [
+          for (final e in names.entries)
+            if (e.key != me && groupMembers.contains(e.key) && e.value.contains(typed)) e
+        ];
+        if (list.isEmpty) return const SizedBox.shrink();
+        final start = before.length - typed.length - 1;
+        return Container(
+          height: 52,
+          color: Colors.white,
+          child: ListView(
+            scrollDirection: Axis.horizontal,
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
+            children: [
+              for (final e in list)
+                Padding(
+                  padding: const EdgeInsetsDirectional.only(end: 8),
+                  child: ActionChip(
+                    avatar: CircleAvatar(
+                        backgroundColor: memberColor(e.key),
+                        child: Text(e.value.isEmpty ? '؟' : e.value.substring(0, 1),
+                            style: const TextStyle(fontSize: 12, color: Colors.white))),
+                    label: Text(e.value),
+                    onPressed: () {
+                      final insert = '@${e.value} ';
+                      input.value = TextEditingValue(
+                        text: text.substring(0, start) + insert + text.substring(cursor),
+                        selection: TextSelection.collapsed(offset: start + insert.length),
+                      );
+                    },
+                  ),
+                ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+
   Widget ticks(Map<String, dynamic> m, bool pending) {
     if (isGroup) {
-      return Icon(pending ? Icons.access_time : Icons.done, size: 17, color: grey);
+      if (pending) return const Icon(Icons.access_time, size: 17, color: grey);
+      final seen = ((m['seenBy'] as List?) ?? const []).length;
+      final others = groupMembers.length - 1;
+      if (seen == 0) return const Icon(Icons.done, size: 17, color: grey);
+      return Icon(Icons.done_all, size: 17, color: others > 0 && seen >= others ? blue : grey);
     }
     final read = m['read'] == true;
     final got = read || m['got'] == true;
@@ -7021,7 +7429,7 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
                       },
                     )
                   else if (!removed)
-                    Text('${m['text']}', style: TextStyle(fontSize: 16, color: color)),
+                    mentionText('${m['text']}', color, mine),
                 ],
               ),
             ),
@@ -7172,10 +7580,7 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
                       decoration:
                           const BoxDecoration(color: lightNavy, shape: BoxShape.circle),
                       child: isGroup
-                          ? const CircleAvatar(
-                              radius: 22,
-                              backgroundColor: blue,
-                              child: Icon(Icons.groups, color: Colors.white))
+                          ? GroupAvatar(groupPhoto, radius: 22)
                           : Active(widget.uid,
                               builder: (context, online, _) =>
                                   dotted(Avatar(c, radius: 22), online)),
@@ -7245,6 +7650,7 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
                       ? const [
                           PopupMenuItem(value: 'profile', child: Text('معلومات المجموعة')),
                           PopupMenuItem(value: 'search', child: Text('بحث')),
+                          PopupMenuItem(value: 'clear', child: Text('مسح محتوى المجموعة')),
                         ]
                       : const [
                     PopupMenuItem(value: 'profile', child: Text('عرض الملف الشخصي')),
@@ -7333,6 +7739,7 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
                   ],
                 ),
               ),
+            if (isGroup && !recording) mentionBar(),
             Container(
               decoration: const BoxDecoration(
                 color: Colors.white,
