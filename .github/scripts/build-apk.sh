@@ -355,7 +355,7 @@ class Notify : BroadcastReceiver() {
         val all = lines.joinToString("\n")
         val file = File(context.filesDir, "avatar_$sender")
         val photo = (if (file.exists()) BitmapFactory.decodeFile(file.path) else null)
-            ?: BitmapFactory.decodeResource(context.resources, R.mipmap.ic_launcher)
+            ?: BitmapFactory.decodeResource(context.resources, R.drawable.ic_face)
         val face = circle(photo)
         val open = context.packageManager.getLaunchIntentForPackage(context.packageName) ?: return
         val tap = PendingIntent.getActivity(context, sender.hashCode(), open,
@@ -434,6 +434,22 @@ if [ -f icon.png ]; then
   for d in app/android/app/src/main/res/mipmap-*; do
     cp icon.png "$d/ic_launcher.png"
   done
+fi
+RES=app/android/app/src/main/res
+# The picture used inside a notification when a friend has no photo.
+mkdir -p $RES/drawable-nodpi $RES/drawable-xxxhdpi
+cp icon.png $RES/drawable-nodpi/ic_face.png
+# The launcher icon fills whatever shape the phone uses.
+if [ -f icon_front.png ]; then
+  cp icon_front.png $RES/drawable-nodpi/ic_front.png
+  mkdir -p $RES/mipmap-anydpi-v26
+  echo '<resources><color name="ic_back">#0015BE</color></resources>' > $RES/values/ic_back.xml
+  echo '<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android"><background android:drawable="@color/ic_back"/><foreground android:drawable="@drawable/ic_front"/></adaptive-icon>' > $RES/mipmap-anydpi-v26/ic_launcher.xml
+fi
+# The small white icon in the status bar.
+if [ -f ic_notify.png ]; then
+  rm -f $RES/drawable/ic_notify.xml
+  cp ic_notify.png $RES/drawable-xxxhdpi/ic_notify.png
 fi
 cd app
 flutter pub add firebase_core firebase_auth cloud_firestore record audioplayers path_provider image_picker firebase_messaging http file_selector google_mlkit_subject_segmentation video_player just_waveform
