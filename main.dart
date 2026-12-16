@@ -1699,7 +1699,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         ..clear()
         ..addAll([
           for (final d in snap.docs)
-            if (d.data()['muted'] == true) d.id
+            if (isMuted(d.data())) d.id
         ]);
     }, onError: (_) {});
     groupAlerts = db
@@ -1748,7 +1748,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         final watching = (state == null || state == AppLifecycleState.resumed) &&
             DateTime.now().isAfter(quietUntil);
         if (count < 0) friendDoc(me, d.id).update({'unread': 0});
-        if (!first && watching && count > (seen[d.id] ?? 0)) {
+        if (!first && watching && !isMuted(data) && count > (seen[d.id] ?? 0)) {
           Sfx.play(ChatRoom.open == d.id ? 'chat_in' : 'receive');
           HapticFeedback.vibrate();
           if (ChatRoom.open != d.id && mounted) {
@@ -3492,6 +3492,11 @@ class _ChatsPageState extends State<ChatsPage> {
   late final groupSeen = db.collection('users').doc(me).collection('seen').snapshots();
   final Map<String, Stream<QuerySnapshot<Map<String, dynamic>>>> _statusFeeds = {};
   String filter = 'all';
+  bool showFilters = false;
+  int refreshTick = 0;
+  bool selectMode = false;
+  final selected = <String>{};
+  final rowData = <String, Map<String, dynamic>>{};
 
   Stream<QuerySnapshot<Map<String, dynamic>>> statusFeed(String uid) =>
       _statusFeeds.putIfAbsent(
@@ -3555,6 +3560,20 @@ class _ChatsPageState extends State<ChatsPage> {
     }
   }
 
+  Map<String, Object?> goneFields(bool friend) => {
+        'cleared': FieldValue.serverTimestamp(),
+        'hiddenAt': FieldValue.serverTimestamp(),
+        if (friend) ...{
+          'last': FieldValue.delete(),
+          'lastFrom': FieldValue.delete(),
+          'lastAt': FieldValue.delete(),
+          'unread': 0,
+        },
+        'pinned': FieldValue.delete(),
+        'archived': FieldValue.delete(),
+        'markedUnread': FieldValue.delete(),
+      };
+
   // Take the chat out of the list. It comes back from the new chat button (+),
   // or by itself when a new message arrives.
   Future<void> removeChat(String uid, String name) async {
@@ -3564,24 +3583,27 @@ class _ChatsPageState extends State<ChatsPage> {
       return;
     }
     try {
-      await friendDoc(me, uid).update({
-        'cleared': FieldValue.serverTimestamp(),
-        'hiddenAt': FieldValue.serverTimestamp(),
-        'last': FieldValue.delete(),
-        'lastFrom': FieldValue.delete(),
-        'lastAt': FieldValue.delete(),
-        'pinned': FieldValue.delete(),
-        'archived': FieldValue.delete(),
-        'unread': 0,
-      });
+      await friendDoc(me, uid).update(goneFields(true));
     } on FirebaseException catch (e) {
       show('تعذر التنفيذ: ${e.code}');
     }
   }
 
-  Future<void> setFlag(DocumentReference<Map<String, dynamic>> ref, String field, bool on) async {
+  Future<void> blockChat(String uid, String name) async {
+    if (!await confirm('هل تريد حظر $name؟ 🚫',
+        'لن يتمكن أحدكما من مراسلة الآخر، ولن يرى حالاتك.', 'حظر')) {
+      return;
+    }
     try {
-      await ref.set({field: on ? true : FieldValue.delete()}, SetOptions(merge: true));
+      await friendDoc(me, uid).update({'status': 'blocked'});
+    } on FirebaseException catch (e) {
+      show('تعذر التنفيذ: ${e.code}');
+    }
+  }
+
+  Future<void> save(DocumentReference<Map<String, dynamic>> ref, Map<String, Object?> data) async {
+    try {
+      await ref.set(data, SetOptions(merge: true));
     } on FirebaseException catch (e) {
       show('تعذر التنفيذ: ${e.code}');
     }
@@ -3591,53 +3613,111 @@ class _ChatsPageState extends State<ChatsPage> {
     showModalBottomSheet<void>(
       context: context,
       backgroundColor: Colors.white,
+      isScrollControlled: true,
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
       ),
       builder: (sheet) => SafeArea(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Padding(
-              padding: const EdgeInsets.fromLTRB(20, 16, 20, 6),
-              child: Text(title,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w800, color: navy)),
-            ),
-            for (final (icon, label, action, danger) in items)
-              ListTile(
-                leading: Icon(icon, color: danger ? Colors.red : navy),
-                title: Text(label, style: TextStyle(color: danger ? Colors.red : ink)),
-                onTap: () {
-                  Navigator.pop(sheet);
-                  action();
-                },
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(20, 16, 20, 6),
+                child: Text(title,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w800, color: navy)),
               ),
-            const SizedBox(height: 6),
-          ],
+              for (final (icon, label, action, danger) in items)
+                ListTile(
+                  leading: Icon(icon, color: danger ? Colors.red : navy),
+                  title: Text(label, style: TextStyle(color: danger ? Colors.red : ink)),
+                  onTap: () {
+                    Navigator.pop(sheet);
+                    action();
+                  },
+                ),
+              const SizedBox(height: 6),
+            ],
+          ),
         ),
       ),
     );
   }
 
+  void muteSheet(DocumentReference<Map<String, dynamic>> ref, String name) {
+    Future<void> apply(Duration? span) => save(ref, {
+          'mutedUntil': span == null
+              ? foreverMs
+              : DateTime.now().add(span).millisecondsSinceEpoch,
+        });
+    optionsSheet('كتم إشعارات $name', [
+      (Icons.timer_outlined, 'لمدة 15 دقيقة', () => apply(const Duration(minutes: 15)), false),
+      (Icons.timer_outlined, 'لمدة ساعة', () => apply(const Duration(hours: 1)), false),
+      (Icons.timer_outlined, 'لمدة 8 ساعات', () => apply(const Duration(hours: 8)), false),
+      (Icons.timer_outlined, 'لمدة 24 ساعة', () => apply(const Duration(hours: 24)), false),
+      (Icons.notifications_off_outlined, 'حتى أقوم بتغييرها', () => apply(null), false),
+    ]);
+  }
+
+  void startSelect(String key) {
+    setState(() {
+      selectMode = true;
+      selected.add(key);
+    });
+  }
+
   void chatOptions(String uid, String name, Map<String, dynamic> data) {
+    final ref = friendDoc(me, uid);
     final pinned = data['pinned'] == true;
     final archived = data['archived'] == true;
+    final fav = data['favorite'] == true;
+    final muted = isMuted(data);
+    final unread = ((data['unread'] as num?) ?? 0) > 0 || data['markedUnread'] == true;
     optionsSheet(name, [
+      (Icons.check_circle_outline, 'تحديد', () => startSelect('f:$uid'), false),
+      (
+        fav ? Icons.star_rounded : Icons.star_border_rounded,
+        fav ? 'إزالة من المفضلة' : 'إضافة للمفضلة',
+        () => save(ref, {'favorite': fav ? FieldValue.delete() : true}),
+        false
+      ),
       (
         pinned ? Icons.push_pin_outlined : Icons.push_pin,
         pinned ? 'إلغاء التثبيت' : 'تثبيت في الأعلى',
-        () => setFlag(friendDoc(me, uid), 'pinned', !pinned),
+        () => save(ref, {'pinned': pinned ? FieldValue.delete() : true}),
         false
       ),
       (
         archived ? Icons.unarchive_outlined : Icons.archive_outlined,
         archived ? 'إلغاء الأرشفة' : 'أرشفة',
-        () => setFlag(friendDoc(me, uid), 'archived', !archived),
+        () => save(ref, {'archived': archived ? FieldValue.delete() : true}),
+        false
+      ),
+      (
+        muted ? Icons.notifications_active_outlined : Icons.notifications_off_outlined,
+        muted ? 'إلغاء كتم الإشعارات' : 'كتم الإشعارات',
+        () => muted ? save(ref, {'mutedUntil': FieldValue.delete()}) : muteSheet(ref, name),
+        false
+      ),
+      (
+        unread ? Icons.mark_chat_read_outlined : Icons.mark_chat_unread_outlined,
+        unread ? 'تمييز كمقروء' : 'تمييز كغير مقروء',
+        () => save(ref, unread
+            ? {'unread': 0, 'markedUnread': FieldValue.delete()}
+            : {'markedUnread': true}),
+        false
+      ),
+      (
+        Icons.group_add_outlined,
+        'إنشاء دردشة جماعية',
+        () => Navigator.push(
+            context, MaterialPageRoute(builder: (_) => NewGroupPage(preselect: uid))),
         false
       ),
       (Icons.cleaning_services_outlined, 'مسح محتوى الدردشة', () => clearChat(uid, name), false),
+      (Icons.block, 'حظر', () => blockChat(uid, name), true),
       (Icons.delete_outline, 'حذف الدردشة', () => removeChat(uid, name), true),
     ]);
   }
@@ -3646,17 +3726,44 @@ class _ChatsPageState extends State<ChatsPage> {
     final ref = db.collection('users').doc(me).collection('seen').doc(gid);
     final pinned = mine?['pinned'] == true;
     final archived = mine?['archived'] == true;
+    final fav = mine?['favorite'] == true;
+    final muted = isMuted(mine);
+    final unread = mine?['markedUnread'] == true;
     optionsSheet(name, [
+      (Icons.check_circle_outline, 'تحديد', () => startSelect('g:$gid'), false),
+      (
+        fav ? Icons.star_rounded : Icons.star_border_rounded,
+        fav ? 'إزالة من المفضلة' : 'إضافة للمفضلة',
+        () => save(ref, {'favorite': fav ? FieldValue.delete() : true}),
+        false
+      ),
       (
         pinned ? Icons.push_pin_outlined : Icons.push_pin,
         pinned ? 'إلغاء التثبيت' : 'تثبيت في الأعلى',
-        () => setFlag(ref, 'pinned', !pinned),
+        () => save(ref, {'pinned': pinned ? FieldValue.delete() : true}),
         false
       ),
       (
         archived ? Icons.unarchive_outlined : Icons.archive_outlined,
         archived ? 'إلغاء الأرشفة' : 'أرشفة',
-        () => setFlag(ref, 'archived', !archived),
+        () => save(ref, {'archived': archived ? FieldValue.delete() : true}),
+        false
+      ),
+      (
+        muted ? Icons.notifications_active_outlined : Icons.notifications_off_outlined,
+        muted ? 'إلغاء كتم الإشعارات' : 'كتم الإشعارات',
+        () => muted
+            ? save(ref, {'muted': FieldValue.delete(), 'mutedUntil': FieldValue.delete()})
+            : muteSheet(ref, name),
+        false
+      ),
+      (
+        unread ? Icons.mark_chat_read_outlined : Icons.mark_chat_unread_outlined,
+        unread ? 'تمييز كمقروء' : 'تمييز كغير مقروء',
+        () => save(ref, {
+              if (unread) 'at': FieldValue.serverTimestamp(),
+              'markedUnread': unread ? FieldValue.delete() : true,
+            }),
         false
       ),
       (
@@ -3666,16 +3773,153 @@ class _ChatsPageState extends State<ChatsPage> {
           if (!await confirm('مسح محتوى المجموعة', 'ستُمسح رسائل المجموعة من عندك فقط.', 'مسح')) {
             return;
           }
-          try {
-            await ref.set({'cleared': FieldValue.serverTimestamp()}, SetOptions(merge: true));
-          } on FirebaseException catch (e) {
-            show('تعذر التنفيذ: ${e.code}');
-          }
+          await save(ref, {'cleared': FieldValue.serverTimestamp()});
         },
         false
       ),
+      (
+        Icons.delete_outline,
+        'حذف الدردشة',
+        () async {
+          if (!await confirm('حذف الدردشة',
+              'ستختفي المجموعة من قائمتك حتى تصل فيها رسالة جديدة. وتبقى عضواً فيها.', 'حذف')) {
+            return;
+          }
+          await save(ref, goneFields(false));
+        },
+        true
+      ),
     ]);
   }
+
+  // ---- choosing several chats at once
+  DocumentReference<Map<String, dynamic>> refOf(String key) => key.startsWith('f:')
+      ? friendDoc(me, key.substring(2))
+      : db.collection('users').doc(me).collection('seen').doc(key.substring(2));
+
+  void exitSelect() => setState(() {
+        selectMode = false;
+        selected.clear();
+      });
+
+  void toggle(String key) => setState(() {
+        if (!selected.remove(key)) selected.add(key);
+      });
+
+  Future<void> bulk(Map<String, Object?> Function(String key) fields, String done) async {
+    if (selected.isEmpty) return show('حدّد محادثة واحدة على الأقل');
+    final batch = db.batch();
+    for (final key in selected) {
+      batch.set(refOf(key), fields(key), SetOptions(merge: true));
+    }
+    try {
+      await batch.commit();
+      if (!mounted) return;
+      exitSelect();
+      show(done);
+    } on FirebaseException catch (e) {
+      show('تعذر التنفيذ: ${e.code}');
+    }
+  }
+
+  Future<void> deleteSelected() async {
+    if (selected.isEmpty) return show('حدّد محادثة واحدة على الأقل');
+    if (!await confirm('حذف المحدد', 'ستُحذف ${selected.length} من المحادثات من القائمة ومن عندك فقط.', 'حذف')) {
+      return;
+    }
+    await bulk((key) => goneFields(key.startsWith('f:')), 'تم الحذف');
+  }
+
+  Widget selectionBar() => Container(
+        decoration: const BoxDecoration(
+          color: Color(0xFFEAF4FF),
+          border: Border(bottom: BorderSide(color: Color(0xFFE2EAF3))),
+        ),
+        padding: EdgeInsets.fromLTRB(6, MediaQuery.of(context).padding.top + 6, 6, 8),
+        child: Row(
+          children: [
+            IconButton(
+                tooltip: 'إلغاء التحديد',
+                onPressed: exitSelect,
+                icon: const Icon(Icons.close_rounded, color: navy)),
+            Expanded(
+              child: Text(selected.isEmpty ? 'حدّد المحادثات' : '${selected.length} محددة',
+                  style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w800, color: navy)),
+            ),
+            IconButton(
+              tooltip: filter == 'archived' ? 'إلغاء الأرشفة' : 'أرشفة',
+              onPressed: () => bulk(
+                  (key) => {'archived': filter == 'archived' ? FieldValue.delete() : true},
+                  filter == 'archived' ? 'تم إلغاء الأرشفة' : 'تمت الأرشفة'),
+              icon: Icon(filter == 'archived' ? Icons.unarchive_outlined : Icons.archive_outlined,
+                  color: navy),
+            ),
+            IconButton(
+              tooltip: 'تمييز كغير مقروء',
+              onPressed: () => bulk((key) => {'markedUnread': true}, 'تم التمييز كغير مقروء'),
+              icon: const Icon(Icons.mark_chat_unread_outlined, color: navy),
+            ),
+            IconButton(
+              tooltip: 'حذف',
+              onPressed: deleteSelected,
+              icon: const Icon(Icons.delete_outline, color: Colors.red),
+            ),
+          ],
+        ),
+      );
+
+  Widget selectable(String key, Widget child) {
+    if (!selectMode) return child;
+    final on = selected.contains(key);
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: () => toggle(key),
+      child: Row(
+        children: [
+          Padding(
+            padding: const EdgeInsetsDirectional.only(start: 12),
+            child: Icon(on ? Icons.check_circle : Icons.radio_button_unchecked,
+                color: on ? blue : const Color(0xFFB8C5D2)),
+          ),
+          Expanded(child: IgnorePointer(child: child)),
+        ],
+      ),
+    );
+  }
+
+  // The first pull down shows the filters; every pull after that refreshes.
+  Future<void> refresh() async {
+    if (!showFilters) {
+      setState(() => showFilters = true);
+      return;
+    }
+    setState(() => refreshTick++);
+    await Future<void>.delayed(const Duration(milliseconds: 600));
+  }
+
+  Widget pull(List<Widget> children) => RefreshIndicator(
+        onRefresh: refresh,
+        child: ListView(
+          key: ValueKey<int>(refreshTick),
+          physics: const AlwaysScrollableScrollPhysics(),
+          padding: const EdgeInsets.only(bottom: 90),
+          children: children,
+        ),
+      );
+
+  List<Widget> flagIcons(bool pinned, bool fav, bool muted) => [
+        if (fav) const Icon(Icons.star_rounded, size: 15, color: Color(0xFFF5B301)),
+        if (muted)
+          const Padding(
+            padding: EdgeInsetsDirectional.only(start: 3),
+            child: Icon(Icons.notifications_off_outlined, size: 14, color: grey),
+          ),
+        if (pinned)
+          const Padding(
+            padding: EdgeInsetsDirectional.only(start: 3),
+            child: Icon(Icons.push_pin, size: 14, color: grey),
+          ),
+      ];
 
   Future<void> answer(String other, bool accept) async {
     final batch = db.batch();
@@ -3698,7 +3942,7 @@ class _ChatsPageState extends State<ChatsPage> {
     return Stack(children: [
       Column(
       children: [
-        Header(
+        selectMode ? selectionBar() : Header(
           'ولك الووو',
           action: Row(
             mainAxisSize: MainAxisSize.min,
@@ -3732,6 +3976,7 @@ class _ChatsPageState extends State<ChatsPage> {
                 shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
                 onSelected: (choice) {
                   if (choice == 'group') newGroup();
+                  if (choice == 'archived') setState(() => filter = 'archived');
                   if (choice == 'read') markAllRead();
                   if (choice == 'settings') {
                     Navigator.push(
@@ -3739,6 +3984,13 @@ class _ChatsPageState extends State<ChatsPage> {
                   }
                 },
                 itemBuilder: (_) => const [
+                  PopupMenuItem(
+                    value: 'archived',
+                    child: ListTile(
+                        dense: true,
+                        leading: Icon(Icons.archive_outlined),
+                        title: Text('المحادثات المؤرشفة')),
+                  ),
                   PopupMenuItem(
                     value: 'group',
                     child: ListTile(
@@ -3795,7 +4047,7 @@ class _ChatsPageState extends State<ChatsPage> {
             ),
           ),
         ),
-        filterBar(),
+        if (filter == 'archived') archivedBar() else if (showFilters) filterBar(),
         Expanded(
           child: StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
             stream: friends,
@@ -3840,12 +4092,26 @@ class _ChatsPageState extends State<ChatsPage> {
     ]);
   }
 
+  Widget archivedBar() => Padding(
+        padding: const EdgeInsets.fromLTRB(6, 2, 14, 4),
+        child: Row(
+          children: [
+            IconButton(
+                tooltip: 'رجوع',
+                onPressed: () => setState(() => filter = 'all'),
+                icon: const Icon(Icons.arrow_back, color: navy)),
+            const Text('المحادثات المؤرشفة',
+                style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800, color: navy)),
+          ],
+        ),
+      );
+
   Widget filterBar() {
     const items = [
       ('all', 'الكل'),
       ('unread', 'غير المقروءة'),
+      ('favorites', ''),
       ('groups', 'المجموعات'),
-      ('archived', 'المؤرشفة'),
     ];
     return SizedBox(
       height: 46,
@@ -3853,17 +4119,35 @@ class _ChatsPageState extends State<ChatsPage> {
         scrollDirection: Axis.horizontal,
         padding: const EdgeInsets.fromLTRB(14, 4, 14, 6),
         children: [
+          Padding(
+            padding: const EdgeInsetsDirectional.only(end: 8),
+            child: Material(
+              color: Colors.white,
+              shape: const CircleBorder(side: BorderSide(color: Color(0xFFDDEAF7))),
+              child: InkWell(
+                customBorder: const CircleBorder(),
+                onTap: () => setState(() => selectMode = true),
+                child: const SizedBox(
+                  width: 36,
+                  height: 36,
+                  child: Icon(Icons.more_horiz_rounded, size: 22, color: grey),
+                ),
+              ),
+            ),
+          ),
           for (final (key, label) in items)
             Padding(
               padding: const EdgeInsetsDirectional.only(end: 8),
               child: ChoiceChip(
-                label: Text(label),
+                label: key == 'favorites'
+                    ? Icon(Icons.star_rounded,
+                        size: 19, color: filter == key ? const Color(0xFFF5B301) : grey)
+                    : Text(label),
                 selected: filter == key,
                 showCheckmark: false,
                 selectedColor: const Color(0xFFDCEBFB),
                 backgroundColor: Colors.white,
-                side: BorderSide(
-                    color: filter == key ? blue : const Color(0xFFDDEAF7)),
+                side: BorderSide(color: filter == key ? blue : const Color(0xFFDDEAF7)),
                 labelStyle: TextStyle(
                     fontSize: 13,
                     fontWeight: filter == key ? FontWeight.w800 : FontWeight.w600,
@@ -3911,52 +4195,68 @@ class _ChatsPageState extends State<ChatsPage> {
                 (lastAt == null || lastAt.compareTo(hiddenAt) <= 0)) {
               continue;
             }
-            final unread = ((x['unread'] as num?) ?? 0) > 0;
+            final unread = ((x['unread'] as num?) ?? 0) > 0 || x['markedUnread'] == true;
             final keep = switch (filter) {
               'archived' => archived,
               'unread' => !archived && unread,
+              'favorites' => !archived && x['favorite'] == true,
               'groups' => false,
               _ => !archived,
             };
             if (!keep) continue;
-            rows.add((x['pinned'] == true, when(x), person(d.id, x)));
+            Widget row = person(d.id, x);
+            if (status == 'friend') {
+              rowData['f:${d.id}'] = x;
+              row = selectable('f:${d.id}', row);
+            }
+            rows.add((x['pinned'] == true, when(x), row));
           }
           for (final g in groupSnap.data?.docs ?? <QueryDocumentSnapshot<Map<String, dynamic>>>[]) {
             final x = g.data();
             final mine = seen[g.id];
+            final hiddenAt = mine?['hiddenAt'] as Timestamp?;
+            final lastAt = x['lastAt'] as Timestamp?;
+            if (hiddenAt != null && (lastAt == null || lastAt.compareTo(hiddenAt) <= 0)) continue;
             final archived = mine?['archived'] == true;
             final keep = switch (filter) {
               'archived' => archived,
-              'unread' => !archived && groupFresh(x, mine),
+              'unread' => !archived && (groupFresh(x, mine) || mine?['markedUnread'] == true),
+              'favorites' => !archived && mine?['favorite'] == true,
               _ => !archived,
             };
             if (!keep) continue;
-            rows.add((mine?['pinned'] == true, when(x), groupTile(g.id, x, mine)));
+            rowData['g:${g.id}'] = x;
+            rows.add((
+              mine?['pinned'] == true,
+              when(x),
+              selectable('g:${g.id}', groupTile(g.id, x, mine))
+            ));
           }
           rows.sort((a, b) {
             if (a.$1 != b.$1) return a.$1 ? -1 : 1;
             return b.$2.compareTo(a.$2);
           });
           if (rows.isEmpty) {
-            return Center(
-              child: Padding(
-                padding: const EdgeInsets.all(30),
-                child: Text(
-                  switch (filter) {
-                    'archived' => 'لا توجد محادثات مؤرشفة',
-                    'unread' => 'لا توجد رسائل غير مقروءة 🎉',
-                    'groups' => 'لا توجد مجموعات بعد',
-                    _ => 'لا توجد محادثات',
-                  },
-                  style: const TextStyle(color: grey),
+            return pull([
+              Padding(
+                padding: const EdgeInsets.fromLTRB(30, 90, 30, 30),
+                child: Center(
+                  child: Text(
+                    switch (filter) {
+                      'archived' => 'لا توجد محادثات مؤرشفة',
+                      'unread' => 'لا توجد رسائل غير مقروءة 🎉',
+                      'favorites' => 'لا توجد محادثات مفضلة. اضغط مطولاً على محادثة لإضافتها ⭐',
+                      'groups' => 'لا توجد مجموعات بعد',
+                      _ => 'لا توجد محادثات',
+                    },
+                    textAlign: TextAlign.center,
+                    style: const TextStyle(color: grey),
+                  ),
                 ),
               ),
-            );
+            ]);
           }
-          return ListView(
-            padding: const EdgeInsets.only(bottom: 90),
-            children: [for (final r in rows) r.$3],
-          );
+          return pull([for (final r in rows) r.$3]);
         },
       ),
     );
@@ -3965,15 +4265,18 @@ class _ChatsPageState extends State<ChatsPage> {
   Widget groupTile(String gid, Map<String, dynamic> data, Map<String, dynamic>? mine) {
     final seenAt = mine?['at'] as Timestamp?;
     final cleared = mine?['cleared'] as Timestamp?;
-    final muted = mine?['muted'] == true;
+    final muted = isMuted(mine);
     final name = '${data['name'] ?? 'مجموعة'}';
     final lastAt = data['lastAt'] as Timestamp?;
     final hidden = cleared != null && (lastAt == null || lastAt.compareTo(cleared) <= 0);
-    final fresh = !hidden &&
+    final real = !hidden &&
         data['lastFrom'] != null &&
         data['lastFrom'] != me &&
         lastAt != null &&
         (seenAt == null || lastAt.compareTo(seenAt) > 0);
+    final marked = mine?['markedUnread'] == true;
+    final fav = mine?['favorite'] == true;
+    final fresh = real || marked;
     final last = hidden ? '' : '${data['last'] ?? ''}';
     final who = hidden
         ? ''
@@ -4018,24 +4321,23 @@ class _ChatsPageState extends State<ChatsPage> {
             if (lastAt != null)
               Text(formatClock(lastAt.toDate()),
                   style: const TextStyle(fontSize: 11, color: grey)),
-            if (fresh)
-              Padding(
-                padding: const EdgeInsets.only(top: 4),
-                child: GroupCount(
-                  gid: gid,
-                  since: seenAt,
-                  stamp: lastAt.millisecondsSinceEpoch,
-                  muted: muted,
-                ),
-              )
-            else if (muted || pinned)
+            if (real || marked || muted || pinned || fav)
               Padding(
                 padding: const EdgeInsets.only(top: 4),
                 child: Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    if (pinned) const Icon(Icons.push_pin, size: 14, color: grey),
-                    if (muted) const Icon(Icons.notifications_off_outlined, size: 15, color: grey),
+                    ...flagIcons(pinned, fav, muted),
+                    if ((pinned || fav || muted) && (real || marked)) const SizedBox(width: 5),
+                    if (real)
+                      GroupCount(
+                        gid: gid,
+                        since: seenAt,
+                        stamp: lastAt?.millisecondsSinceEpoch ?? 0,
+                        muted: muted,
+                      )
+                    else if (marked)
+                      const CircleAvatar(radius: 6, backgroundColor: blue),
                   ],
                 ),
               ),
@@ -4101,6 +4403,9 @@ class _ChatsPageState extends State<ChatsPage> {
     );
     final status = data['status'];
     final unread = (data['unread'] as num?)?.toInt() ?? 0;
+    final marked = data['markedUnread'] == true;
+    final muted = isMuted(data);
+    final fav = data['favorite'] == true;
 
     final lastText = data['last'];
     final isDeletedPreview = lastText == 'تم حذف رسالة';
@@ -4134,7 +4439,7 @@ class _ChatsPageState extends State<ChatsPage> {
     } else if (status == 'friend') {
       final lastAt = (data['lastAt'] as Timestamp?)?.toDate();
       final pinned = data['pinned'] == true;
-      if (lastAt != null || unread > 0 || pinned) {
+      if (lastAt != null || unread > 0 || pinned || marked || muted || fav) {
         trailing = Column(
           mainAxisAlignment: MainAxisAlignment.center,
           crossAxisAlignment: CrossAxisAlignment.end,
@@ -4142,14 +4447,15 @@ class _ChatsPageState extends State<ChatsPage> {
           children: [
             if (lastAt != null)
               Text(formatClock(lastAt), style: const TextStyle(fontSize: 11, color: grey)),
-            if (unread > 0 || pinned)
+            if (unread > 0 || marked || pinned || muted || fav)
               Padding(
                 padding: const EdgeInsets.only(top: 4),
                 child: Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    if (pinned) const Icon(Icons.push_pin, size: 14, color: grey),
-                    if (pinned && unread > 0) const SizedBox(width: 5),
+                    ...flagIcons(pinned, fav, muted),
+                    if ((pinned || fav || muted) && (unread > 0 || marked))
+                      const SizedBox(width: 5),
                     if (unread > 0)
                       CircleAvatar(
                         radius: 11,
@@ -4158,7 +4464,9 @@ class _ChatsPageState extends State<ChatsPage> {
                           '$unread',
                           style: const TextStyle(fontSize: 11, color: Colors.white),
                         ),
-                      ),
+                      )
+                    else if (marked)
+                      const CircleAvatar(radius: 6, backgroundColor: blue),
                   ],
                 ),
               ),
@@ -4183,7 +4491,7 @@ class _ChatsPageState extends State<ChatsPage> {
 
         return Container(
           decoration: BoxDecoration(
-            color: unread > 0 ? const Color(0xFFF3F9FF) : Colors.white,
+            color: (unread > 0 || marked) ? const Color(0xFFF3F9FF) : Colors.white,
             border: const Border(bottom: BorderSide(color: Color(0xFFEDF2F7))),
           ),
           child: ListTile(
@@ -4338,6 +4646,14 @@ class _ChatsPageState extends State<ChatsPage> {
 
 // ---------------------------------------------------------------- groups
 
+const foreverMs = 4102444800000;
+
+// A chat is muted for a while, or until the person changes it.
+bool isMuted(Map<String, dynamic>? data) =>
+    data != null &&
+    (data['muted'] == true ||
+        ((data['mutedUntil'] as num?) ?? 0) > DateTime.now().millisecondsSinceEpoch);
+
 Color memberColor(String uid) {
   const colors = [
     Color(0xFF26A69A),
@@ -4463,7 +4779,8 @@ class _NewChatPageState extends State<NewChatPage> {
 }
 
 class NewGroupPage extends StatefulWidget {
-  const NewGroupPage({super.key});
+  const NewGroupPage({super.key, this.preselect});
+  final String? preselect;
 
   @override
   State<NewGroupPage> createState() => _NewGroupPageState();
@@ -4472,7 +4789,7 @@ class NewGroupPage extends StatefulWidget {
 class _NewGroupPageState extends State<NewGroupPage> {
   final me = FirebaseAuth.instance.currentUser!.uid;
   final name = TextEditingController();
-  final picked = <String>{};
+  late final picked = <String>{if (widget.preselect != null) widget.preselect!};
   bool busy = false;
 
   @override
@@ -4884,14 +5201,14 @@ class GroupInfoPage extends StatelessWidget {
               StreamBuilder<DocumentSnapshot<Map<String, dynamic>>>(
                 stream: mine.snapshots(),
                 builder: (context, state) {
-                  final muted = state.data?.data()?['muted'] == true;
+                  final muted = isMuted(state.data?.data());
                   return SwitchListTile(
                     value: muted,
                     secondary: Icon(muted ? Icons.notifications_off_outlined : Icons.notifications_none),
                     title: const Text('كتم الإشعارات'),
                     subtitle: const Text('يصلك إشعار فقط عند الإشارة إليك بـ @'),
                     onChanged: (on) => run(context,
-                        () => mine.set({'muted': on}, SetOptions(merge: true))),
+                        () => mine.set({'muted': on ? true : FieldValue.delete(), 'mutedUntil': FieldValue.delete()}, SetOptions(merge: true))),
                   );
                 },
               ),
@@ -5967,7 +6284,8 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
         }
         // The chat is open, so everything in it counts as seen.
         seenRef
-            .set({'at': FieldValue.serverTimestamp()}, SetOptions(merge: true))
+            .set({'at': FieldValue.serverTimestamp(), 'markedUnread': FieldValue.delete()},
+                SetOptions(merge: true))
             .catchError((Object _) {});
       }, onError: (_) {});
       seenSub = seenRef.snapshots().listen((d) {
@@ -5979,7 +6297,10 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
     } else {
       final mine = friendDoc(me, widget.uid);
       reading = mine.snapshots().listen((d) {
-        if (((d.data()?['unread'] as num?) ?? 0) > 0) mine.update({'unread': 0});
+        final x = d.data();
+        if (((x?['unread'] as num?) ?? 0) > 0 || x?['markedUnread'] == true) {
+          mine.update({'unread': 0, 'markedUnread': FieldValue.delete()});
+        }
       });
     }
     reacting = messages.orderBy('at', descending: true).limit(100).snapshots().listen((snap) {
