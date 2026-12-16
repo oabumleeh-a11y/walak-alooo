@@ -856,7 +856,7 @@ class _ProfilePageState extends State<ProfilePage> {
     } on FirebaseException catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('ما زبط: ${e.code}')),
+          SnackBar(content: Text('تعذر التنفيذ: ${e.code}')),
         );
       }
     }
@@ -869,7 +869,7 @@ class _ProfilePageState extends State<ProfilePage> {
     if (at != null) {
       final left = at.toDate().add(const Duration(days: 14)).difference(DateTime.now());
       if (!left.isNegative) {
-        return say('اسمك مش كل يوم يا فنان 😅 باقي ${left.inDays + 1} يوم');
+        return say('لا يمكن تغيير الاسم الآن، المتبقي ${left.inDays + 1} يوم');
       }
     }
     final input = TextEditingController(text: '${data['name'] ?? ''}');
@@ -881,7 +881,7 @@ class _ProfilePageState extends State<ProfilePage> {
           controller: input,
           autofocus: true,
           maxLength: 30,
-          decoration: const InputDecoration(helperText: 'بتقدر تغيره مرة كل أسبوعين'),
+          decoration: const InputDecoration(helperText: 'يمكنك تغييره مرة كل أسبوعين'),
         ),
         actions: [
           TextButton(onPressed: () => Navigator.pop(dialog), child: const Text('إلغاء')),
@@ -902,9 +902,9 @@ class _ProfilePageState extends State<ProfilePage> {
           await friendDoc(f.id, user.uid).update({'name': name});
         } catch (_) {}
       }
-      say('تشرفنا يا $name 🤝');
+      say('أهلاً بك يا $name 🤝');
     } on FirebaseException catch (e) {
-      say('ما زبط: ${e.code}');
+      say('تعذر التنفيذ: ${e.code}');
     }
   }
 
@@ -914,12 +914,12 @@ class _ProfilePageState extends State<ProfilePage> {
     final bio = await showDialog<String>(
       context: context,
       builder: (dialog) => AlertDialog(
-        title: const Text('شو بدك تكتب تحت اسمك؟ 📝'),
+        title: const Text('ماذا تريد أن تكتب تحت اسمك؟ 📝'),
         content: TextField(
           controller: input,
           autofocus: true,
           maxLength: 80,
-          decoration: const InputDecoration(helperText: 'اتركها فاضية إذا ما بدك إشي'),
+          decoration: const InputDecoration(helperText: 'اتركها فارغة إن لم ترد كتابة شيء'),
         ),
         actions: [
           TextButton(onPressed: () => Navigator.pop(dialog), child: const Text('إلغاء')),
@@ -932,7 +932,7 @@ class _ProfilePageState extends State<ProfilePage> {
     try {
       await mine.set({'bio': bio}, SetOptions(merge: true));
     } on FirebaseException catch (e) {
-      messenger.showSnackBar(SnackBar(content: Text('ما زبط: ${e.code}')));
+      messenger.showSnackBar(SnackBar(content: Text('تعذر التنفيذ: ${e.code}')));
     }
   }
 
@@ -945,17 +945,17 @@ class _ProfilePageState extends State<ProfilePage> {
       setState(() => busy = true);
       final bytes = await picked.readAsBytes();
       if (bytes.length > 200000) {
-        messenger.showSnackBar(const SnackBar(content: Text('الصورة كبيرة كتير، جرّب غيرها 🐘')));
+        messenger.showSnackBar(const SnackBar(content: Text('الصورة كبيرة جداً، جرّب صورة أخرى 🐘')));
       } else {
         await db
             .collection('users')
             .doc(user.uid)
             .set({'photo': Blob(bytes)}, SetOptions(merge: true));
         Sfx.play('like');
-        messenger.showSnackBar(const SnackBar(content: Text('شو هالحلاوة! 😍')));
+        messenger.showSnackBar(const SnackBar(content: Text('تم تحديث الصورة 😍')));
       }
     } catch (e) {
-      messenger.showSnackBar(SnackBar(content: Text('ما زبطت الصورة: $e')));
+      messenger.showSnackBar(SnackBar(content: Text('تعذر استخدام الصورة: $e')));
     }
     if (mounted) setState(() => busy = false);
   }
@@ -1007,7 +1007,7 @@ class _ProfilePageState extends State<ProfilePage> {
                   TextButton.icon(
                     onPressed: data == null ? null : () => changeName(data),
                     icon: const Icon(Icons.edit, size: 18),
-                    label: const Text('غيّر اسمي'),
+                    label: const Text('تغيير الاسم'),
                   ),
                 ],
               );
@@ -1018,7 +1018,7 @@ class _ProfilePageState extends State<ProfilePage> {
           FilledButton.icon(
             onPressed: busy ? null : changePhoto,
             icon: const Icon(Icons.photo_camera),
-            label: Text(busy ? 'لحظة...' : 'غيّر صورتي'),
+            label: Text(busy ? 'لحظة...' : 'تغيير الصورة'),
           ),
           const Divider(),
           for (final (icon, label) in [
@@ -1050,7 +1050,7 @@ class _ProfilePageState extends State<ProfilePage> {
               await FirebaseAuth.instance.signOut();
             },
             icon: const Icon(Icons.logout),
-            label: const Text('طالع، باي 👋'),
+            label: const Text('تسجيل الخروج 👋'),
           ),
         ],
       ),
@@ -1171,12 +1171,12 @@ Future<Map<String, dynamic>> server(String action, [Map<String, String> extra = 
 }
 
 String problem(Object? error) => switch (error) {
-      'wrong' => 'الكود غلط يا معلم 🙅',
-      'expired' => 'الكود خلصت مدته، اطلب واحد جديد ⌛',
-      'tries' => 'خربطت كتير! اطلب كود جديد 😅',
-      'wait' => 'طوّل بالك دقيقة وبعدين اطلب كود ✋',
-      'network' => 'النت مقطوع أو الخادم ما رد 📡',
-      _ => 'صار خلل بالخادم 🛠️',
+      'wrong' => 'الرمز غير صحيح 🙅',
+      'expired' => 'انتهت صلاحية الرمز، اطلب رمزاً جديداً ⌛',
+      'tries' => 'محاولات خاطئة كثيرة، اطلب رمزاً جديداً',
+      'wait' => 'يرجى الانتظار دقيقة ثم طلب الرمز ✋',
+      'network' => 'لا يوجد اتصال بالإنترنت أو أن الخادم لا يستجيب 📡',
+      _ => 'حدث خلل في الخادم 🛠️',
     };
 
 class Gate extends StatefulWidget {
@@ -1255,7 +1255,7 @@ class _GateState extends State<Gate> {
       }
     } on FirebaseException catch (e) {
       needCode = true;
-      show('ما زبط: ${e.code}');
+      show('تعذر التنفيذ: ${e.code}');
     }
     if (mounted) setState(() => busy = false);
   }
@@ -1269,18 +1269,18 @@ class _GateState extends State<Gate> {
       if (token != null) await doc.set({'token': token});
       refresh = messaging.onTokenRefresh.listen((t) => doc.set({'token': t}));
     } catch (_) {
-      show('الإشعارات ما تفعّلت 🔕');
+      show('لم يتم تفعيل الإشعارات 🔕');
     }
   }
 
   Future<void> sendCode() async {
     final result = await server('sendCode');
-    show(result['ok'] == true ? 'بعتنالك كود على الإيميل 📬' : problem(result['error']));
+    show(result['ok'] == true ? 'أرسلنا رمزاً إلى بريدك الإلكتروني 📬' : problem(result['error']));
   }
 
   Future<void> submit() async {
     final typed = code.text.trim();
-    if (typed.length != 6) return show('الكود ٦ أرقام');
+    if (typed.length != 6) return show('الرمز مكوّن من ٦ أرقام');
     setState(() => busy = true);
     final result = await server('checkCode', {'code': typed});
     if (result['ok'] == true) {
@@ -1299,7 +1299,7 @@ class _GateState extends State<Gate> {
     return Scaffold(
       body: Column(
         children: [
-          const Header('لحظة، مين إنت؟ 🕵️'),
+          const Header('التحقق من الهوية 🕵️'),
           Expanded(
             child: ListView(
               padding: const EdgeInsets.all(24),
@@ -1307,7 +1307,7 @@ class _GateState extends State<Gate> {
                 const Center(child: Logo(size: 110)),
                 const SizedBox(height: 20),
                 Text(
-                  'اكتب الكود اللي وصلك على:\n$email\nإذا مش ظاهر شوف مجلد Spam',
+                  'أدخل الرمز الذي وصلك على:\n$email\nإن لم يظهر فتحقق من مجلد الرسائل غير المرغوبة (Spam)',
                   textAlign: TextAlign.center,
                   style: const TextStyle(fontSize: 17),
                 ),
@@ -1323,10 +1323,10 @@ class _GateState extends State<Gate> {
                 const SizedBox(height: 16),
                 FilledButton(
                   onPressed: busy ? null : submit,
-                  child: Text(busy ? 'لحظة...' : 'فوتني 🚪'),
+                  child: Text(busy ? 'لحظة...' : 'دخول 🚪'),
                 ),
                 TextButton(
-                    onPressed: busy ? null : sendCode, child: const Text('ابعت كود جديد')),
+                    onPressed: busy ? null : sendCode, child: const Text('إرسال رمز جديد')),
                 TextButton(
                   onPressed: () => FirebaseAuth.instance.signOut(),
                   child: const Text('خروج'),
@@ -1358,7 +1358,7 @@ class _AuthPageState extends State<AuthPage> {
     final messenger = ScaffoldMessenger.of(context);
     final n = name.text.trim();
     if (register && n.isEmpty) {
-      messenger.showSnackBar(const SnackBar(content: Text('شو اسمك يا غالي؟ 🤨')));
+      messenger.showSnackBar(const SnackBar(content: Text('ما اسمك؟')));
       return;
     }
     setState(() => busy = true);
@@ -1373,7 +1373,7 @@ class _AuthPageState extends State<AuthPage> {
             email: email.text.trim(), password: password.text);
       }
     } on FirebaseException catch (e) {
-      messenger.showSnackBar(SnackBar(content: Text('ما زبط: ${e.code}')));
+      messenger.showSnackBar(SnackBar(content: Text('تعذر التنفيذ: ${e.code}')));
     }
     if (mounted) setState(() => busy = false);
   }
@@ -1417,16 +1417,16 @@ class _AuthPageState extends State<AuthPage> {
                 const Center(child: Logo(size: 130)),
                 const SizedBox(height: 20),
                 if (register) field(name, 'الاسم'),
-                field(email, 'الإيميل', type: TextInputType.emailAddress),
-                field(password, 'كلمة السر (6 خانات على الأقل)', secret: true),
+                field(email, 'البريد الإلكتروني', type: TextInputType.emailAddress),
+                field(password, 'كلمة المرور (٦ خانات على الأقل)', secret: true),
                 const SizedBox(height: 8),
                 FilledButton(
                   onPressed: busy ? null : submit,
-                  child: Text(register ? 'سجّلني يا معلم 😎' : 'فوتني 🚪'),
+                  child: Text(register ? 'إنشاء الحساب' : 'دخول 🚪'),
                 ),
                 TextButton(
                   onPressed: () => setState(() => register = !register),
-                  child: Text(register ? 'ولك أنا عندي حساب' : 'أنا جديد هون'),
+                  child: Text(register ? 'لدي حساب بالفعل' : 'أنا مستخدم جديد'),
                 ),
               ],
             ),
@@ -1532,6 +1532,50 @@ String formatClock(DateTime at) {
   return '$hour:$minute $period';
 }
 
+const _arabicMonths = [
+  'يناير', 'فبراير', 'مارس', 'أبريل', 'مايو', 'يونيو',
+  'يوليو', 'أغسطس', 'سبتمبر', 'أكتوبر', 'نوفمبر', 'ديسمبر'
+];
+const _arabicDays = ['الاثنين', 'الثلاثاء', 'الأربعاء', 'الخميس', 'الجمعة', 'السبت', 'الأحد'];
+
+String arabicDigits(Object value) {
+  const digits = '٠١٢٣٤٥٦٧٨٩';
+  return '$value'.replaceAllMapped(RegExp(r'[0-9]'), (m) => digits[int.parse(m[0]!)]);
+}
+
+bool sameDay(DateTime a, DateTime b) => a.year == b.year && a.month == b.month && a.day == b.day;
+
+// The line that separates one day from the next inside a chat.
+String dayLabel(DateTime at) {
+  final now = DateTime.now();
+  final today = DateTime(now.year, now.month, now.day);
+  final day = DateTime(at.year, at.month, at.day);
+  final gap = today.difference(day).inDays;
+  if (gap <= 0) return 'اليوم';
+  if (gap == 1) return 'أمس';
+  if (gap < 7) return _arabicDays[at.weekday - 1];
+  return arabicDigits('${at.day} ${_arabicMonths[at.month - 1]} ${at.year}');
+}
+
+// A small preview for a picture sent as a file.
+Future<Uint8List?> imageThumb(Uint8List bytes) async {
+  try {
+    final codec = await ui.instantiateImageCodec(bytes, targetWidth: 360);
+    final frame = await codec.getNextFrame();
+    final data = await frame.image.toByteData(format: ui.ImageByteFormat.png);
+    final out = data?.buffer.asUint8List();
+    return out != null && out.length < 600000 ? out : null;
+  } catch (_) {
+    return null;
+  }
+}
+
+bool isPictureName(String name) {
+  final n = name.toLowerCase();
+  return n.endsWith('.png') || n.endsWith('.jpg') || n.endsWith('.jpeg') ||
+      n.endsWith('.webp') || n.endsWith('.bmp');
+}
+
 String activitySince(DateTime at) {
   final difference = DateTime.now().difference(at);
   final minutes = math.max(0, difference.inMinutes);
@@ -1584,7 +1628,7 @@ class PrivacyPage extends StatelessWidget {
               activeColor: orange,
               title: const Text('أظهر نشاطي وآخر ظهور 🟢'),
               subtitle: const Text(
-                  'بيشوفه أصحابك بس. إذا طفيته، ما بتقدر إنت كمان تشوف نشاطهم.'),
+                  'يراه أصدقاؤك فقط. إذا أوقفته فلن تستطيع رؤية نشاطهم أيضاً.'),
               onChanged: (value) async {
                 try {
                   await db
@@ -1594,7 +1638,7 @@ class PrivacyPage extends StatelessWidget {
                 } on FirebaseException catch (e) {
                   if (context.mounted) {
                     ScaffoldMessenger.of(context)
-                        .showSnackBar(SnackBar(content: Text('ما زبط: ${e.code}')));
+                        .showSnackBar(SnackBar(content: Text('تعذر التنفيذ: ${e.code}')));
                   }
                 }
               },
@@ -1706,7 +1750,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
             ScaffoldMessenger.of(context).showSnackBar(SnackBar(
               behavior: SnackBarBehavior.floating,
               content: Text(data['status'] == 'incoming'
-                  ? '🤝 ${data['name']} بده يصير صاحبك'
+                  ? '🤝 ${data['name']} يريد أن يصبح صديقك'
                   : '💬 ولك الووو! ${data['name']}: ${data['last']}'),
             ));
           }
@@ -1823,7 +1867,7 @@ Future<File> fetchParts(CollectionReference<Map<String, dynamic>> parts, String 
   for (final d in docs) {
     bytes.add((d.data()['data'] as Blob).bytes);
   }
-  if (bytes.length != size) throw 'الملف ناقص';
+  if (bytes.length != size) throw 'الملف غير مكتمل';
   await file.writeAsBytes(bytes.takeBytes());
   return file;
 }
@@ -1880,11 +1924,11 @@ Future<Video?> prepareVideo(BuildContext context, String path, int seconds) asyn
       ready = path;
     }
   } catch (_) {
-    if (trimStart != null) throw 'ما قدرت أقص هالفيديو، جرّب غيره 😕';
+    if (trimStart != null) throw 'تعذر قص هذا الفيديو، جرّب فيديو آخر';
     ready = path;
   }
   if (await File(ready).length() > maxVideo) {
-    throw 'الفيديو تقيل كتير، قصّره شوي ✂️';
+    throw 'الفيديو كبير جداً، اقتطع جزءاً أقصر منه ✂️';
   }
   return Video(await File(ready).readAsBytes(), info?['thumb'] as Uint8List?);
 }
@@ -2170,9 +2214,9 @@ class _VideoPageState extends State<VideoPage> {
                     'name': 'walak_${DateTime.now().millisecondsSinceEpoch}.mp4',
                     'open': false,
                   });
-                  messenger.showSnackBar(const SnackBar(content: Text('انحفظ بالتنزيلات 📥')));
+                  messenger.showSnackBar(const SnackBar(content: Text('تم الحفظ في التنزيلات 📥')));
                 } catch (_) {
-                  messenger.showSnackBar(const SnackBar(content: Text('ما قدرت أحفظه')));
+                  messenger.showSnackBar(const SnackBar(content: Text('تعذر الحفظ')));
                 }
               },
               icon: const Icon(Icons.download)),
@@ -2412,7 +2456,7 @@ class _StatusStripState extends State<StatusStrip> {
     String ago(Statuses items) {
       final at = (items.last.data()['at'] as Timestamp?)?.toDate();
       final minutes = at == null ? 0 : DateTime.now().difference(at).inMinutes;
-      return minutes < 60 ? 'قبل $minutes دقيقة' : 'قبل ${minutes ~/ 60} ساعة';
+      return minutes < 60 ? 'منذ $minutes دقيقة' : 'منذ ${minutes ~/ 60} ساعة';
     }
 
     return ListView(
@@ -2422,7 +2466,7 @@ class _StatusStripState extends State<StatusStrip> {
           me,
           'حالتي',
           mine ? sorted(me).length : 0,
-          mine ? ago(sorted(me)) : 'كبّس وحط حالة',
+          mine ? ago(sorted(me)) : 'اضغط لإضافة حالة',
           () => mine ? view(me, 'حالتي', sorted(me)) : compose(),
           trailing: tileButton('plus', 'حالة جديدة', compose),
         ),
@@ -2441,7 +2485,7 @@ class _StatusStripState extends State<StatusStrip> {
         if (others.isEmpty)
           const Padding(
             padding: EdgeInsets.all(30),
-            child: Text('لسا ما حدا حط حالة 🦗',
+            child: Text('لا توجد حالات بعد',
                 textAlign: TextAlign.center, style: TextStyle(color: grey)),
           ),
       ],
@@ -2507,7 +2551,7 @@ class _StatusComposerState extends State<StatusComposer> {
           .pickImage(source: source, maxWidth: 1080, maxHeight: 1080, imageQuality: 55);
       if (picked == null) return;
       final bytes = await picked.readAsBytes();
-      if (bytes.length > 700000) return show('الصورة تقيلة كتير 🐘');
+      if (bytes.length > 700000) return show('الصورة كبيرة جداً 🐘');
       if (mounted) {
         setState(() {
           picture = bytes;
@@ -2515,7 +2559,7 @@ class _StatusComposerState extends State<StatusComposer> {
         });
       }
     } catch (e) {
-      show('ما زبطت الصورة: $e');
+      show('تعذر استخدام الصورة: $e');
     }
   }
 
@@ -2548,7 +2592,7 @@ class _StatusComposerState extends State<StatusComposer> {
           children: [
             ListTile(
               leading: const Icon(Icons.videocam, color: blue),
-              title: const Text('صوّر فيديو 🎥'),
+              title: const Text('تصوير فيديو 🎥'),
               onTap: () {
                 Navigator.pop(sheet);
                 pickVideo(ImageSource.camera);
@@ -2572,7 +2616,7 @@ class _StatusComposerState extends State<StatusComposer> {
     final text = words.text.trim();
     final image = picture;
     final film = video;
-    if (text.isEmpty && image == null && film == null) return show('اكتب إشي أو حط صورة 😄');
+    if (text.isEmpty && image == null && film == null) return show('اكتب نصاً أو أضف صورة');
     setState(() => busy = true);
     try {
       final me = FirebaseAuth.instance.currentUser!.uid;
@@ -2604,7 +2648,7 @@ class _StatusComposerState extends State<StatusComposer> {
       await batch.commit();
       if (mounted) Navigator.pop(context);
     } catch (e) {
-      show('ما انتشرت: ${e is FirebaseException ? e.code : e}');
+      show('تعذر النشر: ${e is FirebaseException ? e.code : e}');
       if (mounted) setState(() => busy = false);
     }
   }
@@ -2658,7 +2702,7 @@ class _StatusComposerState extends State<StatusComposer> {
                 textAlign: TextAlign.center,
                 style: const TextStyle(fontSize: 24, color: Colors.white),
                 decoration: const InputDecoration(
-                  hintText: 'شو عندك؟ 💬',
+                  hintText: 'ماذا يدور في بالك؟ 💬',
                   hintStyle: TextStyle(color: Colors.white70),
                   border: InputBorder.none,
                   counterStyle: TextStyle(color: Colors.white70),
@@ -2672,7 +2716,7 @@ class _StatusComposerState extends State<StatusComposer> {
               child: Row(
                 children: [
                   ChoiceChip(
-                      label: const Text('أصحابي 👥'),
+                      label: const Text('أصدقائي 👥'),
                       selected: !public,
                       onSelected: (_) => setState(() => public = false)),
                   const SizedBox(width: 8),
@@ -2682,7 +2726,7 @@ class _StatusComposerState extends State<StatusComposer> {
                       onSelected: (_) => setState(() => public = true)),
                   const Spacer(),
                   FilledButton(
-                      onPressed: busy ? null : publish, child: Text(busy ? 'لحظة...' : 'انشر 🚀')),
+                      onPressed: busy ? null : publish, child: Text(busy ? 'لحظة...' : 'نشر 🚀')),
                 ],
               ),
             ),
@@ -2758,7 +2802,7 @@ class _StatusViewerState extends State<StatusViewer> with SingleTickerProviderSt
       }
     } on FirebaseException catch (e) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('ما زبط: ${e.code}')));
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('تعذر التنفيذ: ${e.code}')));
       }
     }
   }
@@ -2803,7 +2847,7 @@ class _StatusViewerState extends State<StatusViewer> with SingleTickerProviderSt
                       onSubmitted: (_) => sendReply(),
                       style: const TextStyle(color: Colors.white),
                       decoration: InputDecoration(
-                        hintText: 'رد على الحالة...',
+                        hintText: 'الرد على الحالة...',
                         hintStyle: const TextStyle(color: Colors.white70),
                         filled: true,
                         fillColor: Colors.black26,
@@ -2889,7 +2933,7 @@ class _StatusViewerState extends State<StatusViewer> with SingleTickerProviderSt
         child: seen.isEmpty
             ? const Padding(
                 padding: EdgeInsets.all(30),
-                child: Text('لسا ما حدا شافها 🦗', textAlign: TextAlign.center),
+                child: Text('لم يشاهدها أحد بعد', textAlign: TextAlign.center),
               )
             : ListView(
                 shrinkWrap: true,
@@ -2986,7 +3030,7 @@ class _StatusViewerState extends State<StatusViewer> with SingleTickerProviderSt
                 title: Text('${widget.name}  ${index + 1}/${widget.items.length}',
                     style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
                 subtitle: Text(
-                    '${ago < 60 ? 'قبل $ago دقيقة' : 'قبل ${ago ~/ 60} ساعة'}  ${data['public'] == true ? '🌍' : '👥'}',
+                    '${ago < 60 ? 'منذ $ago دقيقة' : 'منذ ${ago ~/ 60} ساعة'}  ${data['public'] == true ? '🌍' : '👥'}',
                     style: const TextStyle(color: Colors.white70)),
                 trailing: Row(
                   mainAxisSize: MainAxisSize.min,
@@ -3021,7 +3065,7 @@ class _StatusViewerState extends State<StatusViewer> with SingleTickerProviderSt
                           }
                           return Center(
                               child: snap.hasError
-                                  ? const Text('ما نزل الفيديو 😕',
+                                  ? const Text('تعذر تحميل الفيديو',
                                       style: TextStyle(color: Colors.white))
                                   : const CircularProgressIndicator(color: Colors.white));
                         },
@@ -3047,7 +3091,7 @@ class _StatusViewerState extends State<StatusViewer> with SingleTickerProviderSt
                     return TextButton.icon(
                       onPressed: () => showViewers(seen),
                       icon: const Icon(Icons.visibility, color: Colors.white),
-                      label: Text('${seen.length} شافوها',
+                      label: Text('${seen.length} مشاهدة',
                           style: const TextStyle(color: Colors.white, fontSize: 17)),
                     );
                   },
@@ -3094,8 +3138,45 @@ IconData tileIcon(String name) => switch (name) {
       _ => Icons.circle_outlined,
     };
 
+class StatusIcon extends StatelessWidget {
+  const StatusIcon(this.size, this.color, {super.key});
+  final double size;
+  final Color color;
+
+  @override
+  Widget build(BuildContext context) =>
+      CustomPaint(size: Size.square(size), painter: _StatusIconPainter(color));
+}
+
+class _StatusIconPainter extends CustomPainter {
+  _StatusIconPainter(this.color);
+  final Color color;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final c = size.center(Offset.zero);
+    final r = size.width / 2 - size.width * 0.06;
+    final ring = Paint()
+      ..color = color
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = size.width * 0.085
+      ..strokeCap = StrokeCap.round;
+    const parts = 8;
+    const gap = 0.32;
+    for (var i = 0; i < parts; i++) {
+      final start = i * 2 * math.pi / parts + gap / 2;
+      canvas.drawArc(Rect.fromCircle(center: c, radius: r), start,
+          2 * math.pi / parts - gap, false, ring);
+    }
+    canvas.drawCircle(c, size.width * 0.2, Paint()..color = color);
+  }
+
+  @override
+  bool shouldRepaint(_StatusIconPainter old) => old.color != color;
+}
+
 Widget tile(String name, [double size = 36, Color color = navy]) =>
-    Icon(tileIcon(name), size: size, color: color);
+    name == 'status' ? StatusIcon(size, color) : Icon(tileIcon(name), size: size, color: color);
 
 Widget tileButton(String name, String label, VoidCallback onTap,
         [double size = 36, Color? caption]) =>
@@ -3158,7 +3239,7 @@ void choose(BuildContext context, List<(String, String, VoidCallback)> items) {
 }
 
 void soon(BuildContext context, String what) {
-  ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('$what جاية قريباً 🚧')));
+  ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('$what قريباً 🚧')));
 }
 
 // Sends a chat message from outside the chat screen (status reactions and replies).
@@ -3232,7 +3313,7 @@ class MarketPage extends StatelessWidget {
               children: [
                 tile('market', 110),
                 const SizedBox(height: 16),
-                const Text('سوق ولك الووو قريباً 🛒\nبيع واشتري وفاصل بالدردشة',
+                const Text('سوق «ولك الووو» قريباً 🛒\nبيع واشترِ وتفاوض عبر الدردشة',
                     textAlign: TextAlign.center, style: TextStyle(fontSize: 18, color: grey)),
               ],
             ),
@@ -3274,7 +3355,7 @@ class PersonPage extends StatelessWidget {
     } on FirebaseException catch (e) {
       if (context.mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('ما زبط فتح المحادثة: ${e.code}')),
+          SnackBar(content: Text('تعذر فتح المحادثة: ${e.code}')),
         );
       }
     }
@@ -3437,8 +3518,8 @@ class _ChatsPageState extends State<ChatsPage> {
     final yes = await showDialog<bool>(
       context: context,
       builder: (dialog) => AlertDialog(
-        title: const Text('متأكد يا زلمة؟ 🗑️'),
-        content: Text('تنحذف محادثة $name من عندك بس. الصداقة بتضل.'),
+        title: const Text('هل أنت متأكد؟ 🗑️'),
+        content: Text('ستُحذف محادثة $name من عندك فقط، وتبقى الصداقة قائمة.'),
         actions: [
           TextButton(onPressed: () => Navigator.pop(dialog, false), child: const Text('إلغاء')),
           TextButton(
@@ -3457,7 +3538,7 @@ class _ChatsPageState extends State<ChatsPage> {
         'unread': 0,
       });
     } on FirebaseException catch (e) {
-      show('ما زبط: ${e.code}');
+      show('تعذر التنفيذ: ${e.code}');
     }
   }
 
@@ -3473,25 +3554,57 @@ class _ChatsPageState extends State<ChatsPage> {
     try {
       await batch.commit();
     } on FirebaseException catch (e) {
-      show('ما زبط: ${e.code}');
+      show('تعذر التنفيذ: ${e.code}');
     }
   }
 
   @override
   Widget build(BuildContext context) {
-    return Column(
+    return Stack(children: [
+      Column(
       children: [
         Header(
           'ولك الووو',
           action: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
-              IconButton(
-                tooltip: 'مجموعة جديدة',
-                onPressed: newGroup,
-                icon: const Icon(Icons.groups_rounded, size: 34, color: navy),
+              tileButton('search', 'بحث', openSearch, 38, Colors.white),
+              PopupMenuButton<String>(
+                tooltip: 'المزيد',
+                icon: const Icon(Icons.more_vert_rounded, size: 30, color: navy),
+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+                onSelected: (choice) {
+                  if (choice == 'group') newGroup();
+                  if (choice == 'read') markAllRead();
+                  if (choice == 'settings') {
+                    Navigator.push(
+                        context, MaterialPageRoute(builder: (_) => const ProfilePage()));
+                  }
+                },
+                itemBuilder: (_) => const [
+                  PopupMenuItem(
+                    value: 'group',
+                    child: ListTile(
+                        dense: true,
+                        leading: Icon(Icons.group_add_outlined),
+                        title: Text('مجموعة جديدة')),
+                  ),
+                  PopupMenuItem(
+                    value: 'read',
+                    child: ListTile(
+                        dense: true,
+                        leading: Icon(Icons.done_all_rounded),
+                        title: Text('تمييز الكل كمقروء')),
+                  ),
+                  PopupMenuItem(
+                    value: 'settings',
+                    child: ListTile(
+                        dense: true,
+                        leading: Icon(Icons.settings_outlined),
+                        title: Text('الإعدادات')),
+                  ),
+                ],
               ),
-              tileButton('search', 'دوّر صاحب', openSearch, 38, Colors.white),
               const SizedBox(width: 6),
               GestureDetector(
                 onTap: () => Navigator.push(
@@ -3559,7 +3672,7 @@ class _ChatsPageState extends State<ChatsPage> {
                       SizedBox(height: 40),
                       Logo(),
                       SizedBox(height: 16),
-                      Text('ولا صاحب؟ 😢 كبّس على البحث ودوّرلك على حدا'),
+                      Text('لا يوجد أصدقاء بعد 😢\nاضغط على البحث لإيجاد أصدقاء'),
                     ],
                   ),
                 );
@@ -3569,7 +3682,20 @@ class _ChatsPageState extends State<ChatsPage> {
           ),
         ),
       ],
-    );
+    ),
+      PositionedDirectional(
+        end: 18,
+        bottom: 18,
+        child: FloatingActionButton(
+          heroTag: 'newChat',
+          tooltip: 'محادثة جديدة',
+          backgroundColor: blue,
+          foregroundColor: Colors.white,
+          onPressed: newChat,
+          child: const Icon(Icons.chat_rounded),
+        ),
+      ),
+    ]);
   }
 
   Widget mergedList(List<QueryDocumentSnapshot<Map<String, dynamic>>> docs,
@@ -3691,6 +3817,35 @@ class _ChatsPageState extends State<ChatsPage> {
     Navigator.push(context, MaterialPageRoute(builder: (_) => const NewGroupPage()));
   }
 
+  void newChat() {
+    Navigator.push(context, MaterialPageRoute(builder: (_) => const NewChatPage()));
+  }
+
+  Future<void> markAllRead() async {
+    try {
+      final batch = db.batch();
+      var count = 0;
+      final list = await db.collection('users').doc(me).collection('friends').get();
+      for (final d in list.docs) {
+        if (((d.data()['unread'] as num?) ?? 0) > 0) {
+          batch.update(d.reference, {'unread': 0});
+          count++;
+        }
+      }
+      final groups =
+          await db.collection('groups').where('members', arrayContains: me).get();
+      for (final g in groups.docs) {
+        batch.set(db.collection('users').doc(me).collection('seen').doc(g.id),
+            {'at': FieldValue.serverTimestamp()}, SetOptions(merge: true));
+        count++;
+      }
+      await batch.commit();
+      show(count == 0 ? 'لا توجد رسائل جديدة' : 'تم تمييز كل المحادثات كمقروءة');
+    } on FirebaseException catch (e) {
+      show('تعذر التنفيذ: ${e.code}');
+    }
+  }
+
   Widget person(String uid, Map<String, dynamic> data) {
     const palette = [
       Color(0xFF26A69A),
@@ -3717,11 +3872,11 @@ class _ChatsPageState extends State<ChatsPage> {
         ? ''
         : (data['lastFrom'] == me ? 'أنت: ' : name + ': ');
     String subtitle = lastText == null || '$lastText'.isEmpty
-        ? 'يلا احكيله الو 👋'
+        ? 'ابدأ المحادثة 👋'
         : senderPrefix + '$lastText';
-    if (status == 'sent') subtitle = 'مستنيين حضرته يوافق ⏳';
-    if (status == 'incoming') subtitle = 'بده يصير صاحبك 🤝';
-    if (status == 'blocked') subtitle = 'محظور 🚫 (كبّس لتفك الحظر)';
+    if (status == 'sent') subtitle = 'بانتظار الموافقة على الطلب ⏳';
+    if (status == 'incoming') subtitle = 'يريد أن يصبح صديقك 🤝';
+    if (status == 'blocked') subtitle = 'محظور 🚫 (اضغط لإلغاء الحظر)';
 
     Widget? trailing;
     if (status == 'incoming') {
@@ -3923,11 +4078,11 @@ class _ChatsPageState extends State<ChatsPage> {
     final yes = await showDialog<bool>(
       context: context,
       builder: (dialog) => AlertDialog(
-        title: Text('تفك الحظر عن $name؟'),
+        title: Text('هل تريد إلغاء الحظر عن $name؟'),
         actions: [
           TextButton(onPressed: () => Navigator.pop(dialog, false), child: const Text('لا')),
           TextButton(
-              onPressed: () => Navigator.pop(dialog, true), child: const Text('فك الحظر')),
+              onPressed: () => Navigator.pop(dialog, true), child: const Text('إلغاء الحظر')),
         ],
       ),
     );
@@ -3935,7 +4090,7 @@ class _ChatsPageState extends State<ChatsPage> {
     try {
       await friendDoc(me, uid).update({'status': 'friend'});
     } on FirebaseException catch (e) {
-      show('ما زبط: ${e.code}');
+      show('تعذر التنفيذ: ${e.code}');
     }
   }
 }
@@ -3952,6 +4107,111 @@ Color memberColor(String uid) {
     Color(0xFF2E7D32),
   ];
   return colors[uid.codeUnits.fold<int>(0, (a, b) => a + b) % colors.length];
+}
+
+class NewChatPage extends StatefulWidget {
+  const NewChatPage({super.key});
+
+  @override
+  State<NewChatPage> createState() => _NewChatPageState();
+}
+
+class _NewChatPageState extends State<NewChatPage> {
+  final me = FirebaseAuth.instance.currentUser!.uid;
+  final filter = TextEditingController();
+
+  @override
+  void dispose() {
+    filter.dispose();
+    super.dispose();
+  }
+
+  Widget action(IconData icon, String title, VoidCallback onTap) => ListTile(
+        leading: CircleAvatar(
+          radius: 22,
+          backgroundColor: blue,
+          child: Icon(icon, color: Colors.white),
+        ),
+        title: Text(title, style: const TextStyle(fontWeight: FontWeight.w700)),
+        onTap: onTap,
+      );
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: const Text('محادثة جديدة')),
+      body: StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
+        stream: db.collection('users').doc(me).collection('friends').snapshots(),
+        builder: (context, snap) {
+          final typed = filter.text.trim();
+          final list = [
+            for (final d in snap.data?.docs ?? <QueryDocumentSnapshot<Map<String, dynamic>>>[])
+              if (d.data()['status'] == 'friend' && '${d.data()['name']}'.contains(typed)) d
+          ]..sort((a, b) => '${a.data()['name']}'.compareTo('${b.data()['name']}'));
+          return ListView(
+            children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(14, 10, 14, 6),
+                child: TextField(
+                  controller: filter,
+                  onChanged: (_) => setState(() {}),
+                  decoration: InputDecoration(
+                    hintText: 'ابحث في أصدقائك',
+                    prefixIcon: const Icon(Icons.search_rounded),
+                    border: OutlineInputBorder(borderRadius: BorderRadius.circular(16)),
+                    isDense: true,
+                  ),
+                ),
+              ),
+              if (typed.isEmpty) ...[
+                action(Icons.group_add_rounded, 'مجموعة جديدة', () {
+                  Navigator.pushReplacement(
+                      context, MaterialPageRoute(builder: (_) => const NewGroupPage()));
+                }),
+                action(Icons.person_add_alt_1_rounded, 'إضافة صديق جديد', () {
+                  Navigator.pushReplacement(
+                      context, MaterialPageRoute(builder: (_) => const SearchPage()));
+                }),
+                const Padding(
+                  padding: EdgeInsets.fromLTRB(16, 14, 16, 4),
+                  child: Text('أصدقاؤك',
+                      style: TextStyle(color: grey, fontWeight: FontWeight.w700)),
+                ),
+              ],
+              if (snap.hasData && list.isEmpty)
+                const Padding(
+                  padding: EdgeInsets.all(28),
+                  child: Center(
+                      child: Text('لا يوجد أصدقاء بعد. أضف صديقاً لتبدأ المحادثة.',
+                          textAlign: TextAlign.center, style: TextStyle(color: grey))),
+                ),
+              for (final d in list)
+                ListTile(
+                  leading: Avatar(
+                      Contact('${d.data()['name']}', '', '', 0, memberColor(d.id), false,
+                          uid: d.id),
+                      radius: 22),
+                  title: Text('${d.data()['name']}'),
+                  onTap: () => Navigator.pushReplacement(
+                    context,
+                    MaterialPageRoute(
+                      builder: (_) => ChatRoom(
+                        contact: Contact('${d.data()['name']}', '', '', 0,
+                            memberColor(d.id), false, uid: d.id),
+                        uid: d.id,
+                        cleared: d.data().containsKey('cleared')
+                            ? (d.data()['cleared'] as Timestamp?) ?? Timestamp.now()
+                            : null,
+                      ),
+                    ),
+                  ),
+                ),
+            ],
+          );
+        },
+      ),
+    );
+  }
 }
 
 class NewGroupPage extends StatefulWidget {
@@ -3975,8 +4235,8 @@ class _NewGroupPageState extends State<NewGroupPage> {
 
   Future<void> create() async {
     final title = name.text.trim();
-    if (title.isEmpty) return _say('اكتب اسم للمجموعة');
-    if (picked.isEmpty) return _say('اختار صاحب واحد على الأقل');
+    if (title.isEmpty) return _say('اكتب اسماً للمجموعة');
+    if (picked.isEmpty) return _say('اختر صديقاً واحداً على الأقل');
     setState(() => busy = true);
     final navigator = Navigator.of(context);
     try {
@@ -4004,7 +4264,7 @@ class _NewGroupPageState extends State<NewGroupPage> {
       ));
     } on FirebaseException catch (e) {
       if (mounted) setState(() => busy = false);
-      _say('ما زبط: ${e.code}');
+      _say('تعذر التنفيذ: ${e.code}');
     }
   }
 
@@ -4032,7 +4292,7 @@ class _NewGroupPageState extends State<NewGroupPage> {
             padding: const EdgeInsets.symmetric(horizontal: 16),
             child: Align(
               alignment: AlignmentDirectional.centerStart,
-              child: Text('اختار الأعضاء (${picked.length} من 19)',
+              child: Text('اختر الأعضاء (${picked.length} من 19)',
                   style: const TextStyle(color: grey)),
             ),
           ),
@@ -4046,7 +4306,7 @@ class _NewGroupPageState extends State<NewGroupPage> {
                 ];
                 if (!snap.hasData) return const Center(child: CircularProgressIndicator());
                 if (friends.isEmpty) {
-                  return const Center(child: Text('ما عندك أصحاب لسا 😢'));
+                  return const Center(child: Text('لا يوجد لديك أصدقاء بعد 😢'));
                 }
                 return ListView(
                   children: [
@@ -4224,7 +4484,7 @@ class GroupInfoPage extends StatelessWidget {
     try {
       await job();
     } on FirebaseException catch (e) {
-      if (context.mounted) say(context, 'ما زبط: ${e.code}');
+      if (context.mounted) say(context, 'تعذر التنفيذ: ${e.code}');
     }
   }
 
@@ -4235,23 +4495,23 @@ class GroupInfoPage extends StatelessWidget {
       if (picked == null) return;
       final bytes = await picked.readAsBytes();
       if (!context.mounted) return;
-      if (bytes.length > 200000) return say(context, 'الصورة كبيرة كتير، جرّب غيرها 🐘');
+      if (bytes.length > 200000) return say(context, 'الصورة كبيرة جداً، جرّب صورة أخرى 🐘');
       await run(context, () => ref.update({'photo': Blob(bytes)}));
     } catch (_) {
-      if (context.mounted) say(context, 'ما قدرت أفتح الصور');
+      if (context.mounted) say(context, 'تعذر فتح الصور');
     }
   }
 
   Future<void> addMember(BuildContext context, List<String> members) async {
     final me = FirebaseAuth.instance.currentUser!.uid;
-    if (members.length >= 20) return say(context, 'المجموعة وصلت 20 عضو');
+    if (members.length >= 20) return say(context, 'اكتمل عدد أعضاء المجموعة (20)');
     final friends = await db.collection('users').doc(me).collection('friends').get();
     final free = [
       for (final d in friends.docs)
         if (d.data()['status'] == 'friend' && !members.contains(d.id)) d
     ];
     if (!context.mounted) return;
-    if (free.isEmpty) return say(context, 'كل أصحابك بالمجموعة أصلاً');
+    if (free.isEmpty) return say(context, 'جميع أصدقائك موجودون في المجموعة');
     final chosen = await showModalBottomSheet<String>(
       context: context,
       builder: (sheet) => SafeArea(
@@ -4291,12 +4551,12 @@ class GroupInfoPage extends StatelessWidget {
             ListTile(title: Text(name, style: const TextStyle(fontWeight: FontWeight.w700))),
             ListTile(
               leading: Icon(isAdmin ? Icons.remove_moderator_outlined : Icons.shield_outlined),
-              title: Text(isAdmin ? 'شيل منه الإدارة' : 'خليه مدير'),
+              title: Text(isAdmin ? 'إزالة صلاحية الإدارة' : 'تعيينه مديراً'),
               onTap: () => Navigator.pop(sheet, 'admin'),
             ),
             ListTile(
               leading: const Icon(Icons.person_remove_outlined, color: Colors.red),
-              title: const Text('شيله من المجموعة', style: TextStyle(color: Colors.red)),
+              title: const Text('إزالته من المجموعة', style: TextStyle(color: Colors.red)),
               onTap: () => Navigator.pop(sheet, 'remove'),
             ),
           ],
@@ -4306,10 +4566,10 @@ class GroupInfoPage extends StatelessWidget {
     if (choice == null || !context.mounted) return;
     if (choice == 'admin') {
       final next = isAdmin ? admins.where((a) => a != uid).toList() : [...admins, uid];
-      if (next.isEmpty) return say(context, 'لازم يضل مدير واحد على الأقل');
+      if (next.isEmpty) return say(context, 'يجب أن يبقى مدير واحد على الأقل');
       await run(context, () => ref.update({'admins': next}));
     } else {
-      if (!await sure(context, 'تشيل $name من المجموعة؟', 'شيله')) return;
+      if (!await sure(context, 'هل تريد إزالة $name من المجموعة؟', 'إزالة')) return;
       if (!context.mounted) return;
       await run(context, () => ref.update({
             'members': FieldValue.arrayRemove([uid]),
@@ -4329,7 +4589,7 @@ class GroupInfoPage extends StatelessWidget {
         builder: (context, snap) {
           final data = snap.data?.data();
           if (data == null) {
-            return const Center(child: Text('المجموعة مش موجودة'));
+            return const Center(child: Text('المجموعة غير موجودة'));
           }
           final admins = adminsOf(data);
           final admin = admins.contains(me);
@@ -4380,7 +4640,7 @@ class GroupInfoPage extends StatelessWidget {
                     value: muted,
                     secondary: Icon(muted ? Icons.notifications_off_outlined : Icons.notifications_none),
                     title: const Text('كتم الإشعارات'),
-                    subtitle: const Text('بس لو حدا ذكرك بـ @ بيوصلك إشعار'),
+                    subtitle: const Text('يصلك إشعار فقط عند الإشارة إليك بـ @'),
                     onChanged: (on) => run(context,
                         () => mine.set({'muted': on}, SetOptions(merge: true))),
                   );
@@ -4390,7 +4650,7 @@ class GroupInfoPage extends StatelessWidget {
                 ListTile(
                   leading: const CircleAvatar(
                       backgroundColor: surface, child: Icon(Icons.person_add_alt_1, color: blue)),
-                  title: const Text('ضيف عضو'),
+                  title: const Text('إضافة عضو'),
                   onTap: () => addMember(context, members),
                 ),
               const Divider(),
@@ -4416,12 +4676,12 @@ class GroupInfoPage extends StatelessWidget {
               const Divider(),
               ListTile(
                 leading: const Icon(Icons.exit_to_app, color: Colors.red),
-                title: const Text('اطلع من المجموعة', style: TextStyle(color: Colors.red)),
+                title: const Text('مغادرة المجموعة', style: TextStyle(color: Colors.red)),
                 onTap: () async {
                   if (admin && admins.length == 1) {
-                    return say(context, 'إنت المدير الوحيد، عيّن مدير ثاني قبل ما تطلع');
+                    return say(context, 'أنت المدير الوحيد، عيّن مديراً آخر قبل المغادرة');
                   }
-                  if (!await sure(context, 'تطلع من المجموعة؟', 'اطلع')) return;
+                  if (!await sure(context, 'هل تريد مغادرة المجموعة؟', 'مغادرة')) return;
                   if (!context.mounted) return;
                   final navigator = Navigator.of(context);
                   await run(context, () async {
@@ -4436,10 +4696,10 @@ class GroupInfoPage extends StatelessWidget {
               if (admin)
                 ListTile(
                   leading: const Icon(Icons.delete_outline, color: Colors.red),
-                  title: const Text('احذف المجموعة', style: TextStyle(color: Colors.red)),
-                  subtitle: const Text('بتنحذف عند الكل'),
+                  title: const Text('حذف المجموعة', style: TextStyle(color: Colors.red)),
+                  subtitle: const Text('ستُحذف عند الجميع'),
                   onTap: () async {
-                    if (!await sure(context, 'تحذف المجموعة عند الكل؟', 'احذف')) return;
+                    if (!await sure(context, 'هل تريد حذف المجموعة عند الجميع؟', 'حذف')) return;
                     if (!context.mounted) return;
                     final navigator = Navigator.of(context);
                     await run(context, () async {
@@ -4500,7 +4760,7 @@ class _SearchPageState extends State<SearchPage> {
     final raw = text.trim();
     final key = searchKey(raw);
     var found = <MapEntry<String, String>>[];
-    var note = 'دوّرنا تحت الكنباية وما لقينا حدا 🛋️';
+    var note = 'لا توجد نتائج مطابقة 🔎';
     try {
       if (raw.isEmpty) {
         note = 'اكتب للبحث 🔎';
@@ -4540,7 +4800,7 @@ class _SearchPageState extends State<SearchPage> {
         }
       }
     } on FirebaseException catch (e) {
-      note = 'ما زبط: ${e.code}';
+      note = 'تعذر التنفيذ: ${e.code}';
     }
     if (!mounted || turn != latest) return;
     setState(() {
@@ -4553,7 +4813,7 @@ class _SearchPageState extends State<SearchPage> {
     try {
       final current = (await friendDoc(me, other).get()).data();
       if (current != null) {
-        return show(current['status'] == 'friend' ? 'أنتو أصدقاء' : 'في طلب بينكم من قبل');
+        return show(current['status'] == 'friend' ? 'أنتما صديقان بالفعل' : 'يوجد طلب سابق بينكما');
       }
       final myName = (await db.collection('users').doc(me).get()).data()!['name'];
       final batch = db.batch();
@@ -4561,9 +4821,9 @@ class _SearchPageState extends State<SearchPage> {
       batch.set(friendDoc(other, me), {'name': myName, 'status': 'incoming'});
       await batch.commit();
       unawaited(server('notify', {'to': other}));
-      show('طار الطلب 🕊️');
+      show('تم إرسال الطلب 🕊️');
     } on FirebaseException catch (e) {
-      show('ما زبط: ${e.code}');
+      show('تعذر التنفيذ: ${e.code}');
     }
   }
 
@@ -4617,7 +4877,7 @@ class _SearchPageState extends State<SearchPage> {
                   onSelected: (_) => changeMode('name'),
                 ),
                 ChoiceChip(
-                  label: const Text('الإيميل'),
+                  label: const Text('البريد الإلكتروني'),
                   selected: mode == 'email',
                   onSelected: (_) => changeMode('email'),
                 ),
@@ -4747,7 +5007,7 @@ Future<ui.Image> trimImage(ui.Image image) async {
       }
     }
   }
-  if (right < left) throw 'ما لقيت إشي بالصورة';
+  if (right < left) throw 'لم يتم العثور على شيء في الصورة';
   final width = right - left + 1, height = bottom - top + 1;
   final scale = math.min(1.0, 360 / math.max(width, height));
   final w = math.max(1, (width * scale).round()), h = math.max(1, (height * scale).round());
@@ -4816,7 +5076,7 @@ class _StickerEditorState extends State<StickerEditor> {
       final loaded = await trimImage(await decodeImage(widget.picture));
       if (mounted) setState(() => image = loaded);
     } catch (e) {
-      show('ما زبطت الصورة: $e');
+      show('تعذر استخدام الصورة: $e');
     }
   }
 
@@ -4846,7 +5106,7 @@ class _StickerEditorState extends State<StickerEditor> {
         });
       }
     } catch (_) {
-      show('ما قدرت أشيل الخلفية. أول مرة بدها نت ودقيقة، جرّب كمان مرة ⏳');
+      show('تعذرت إزالة الخلفية. في المرة الأولى يلزم اتصال بالإنترنت وبعض الوقت، حاول مرة أخرى ⏳');
     }
     try {
       await segmenter.close();
@@ -4886,7 +5146,7 @@ class _StickerEditorState extends State<StickerEditor> {
             'y': at.dy,
           }, send));
     } catch (e) {
-      show('ما زبط الملصق: $e');
+      show('تعذر إنشاء الملصق: $e');
       if (mounted) setState(() => busy = false);
     }
   }
@@ -4895,7 +5155,7 @@ class _StickerEditorState extends State<StickerEditor> {
   Widget build(BuildContext context) {
     final picture = image;
     return Scaffold(
-      appBar: AppBar(title: const Text('زبّط الملصق ✂️')),
+      appBar: AppBar(title: const Text('تعديل الملصق ✂️')),
       body: SafeArea(
         child: ListView(
           padding: const EdgeInsets.all(16),
@@ -4927,7 +5187,7 @@ class _StickerEditorState extends State<StickerEditor> {
                 FilledButton.tonalIcon(
                   onPressed: busy ? null : removeBackground,
                   icon: const Icon(Icons.auto_fix_high),
-                  label: Text(busy ? 'لحظة...' : 'شيل الخلفية'),
+                  label: Text(busy ? 'لحظة...' : 'إزالة الخلفية'),
                 ),
                 if (original != null)
                   TextButton(
@@ -4935,7 +5195,7 @@ class _StickerEditorState extends State<StickerEditor> {
                             image = original;
                             original = null;
                           }),
-                      child: const Text('رجّع الخلفية')),
+                      child: const Text('استعادة الخلفية')),
                 FilterChip(
                   label: const Text('إطار أبيض'),
                   selected: frame,
@@ -4949,7 +5209,7 @@ class _StickerEditorState extends State<StickerEditor> {
               maxLength: 30,
               onChanged: (_) => setState(() {}),
               decoration: const InputDecoration(
-                  labelText: 'اكتب عالملصق (واسحب الكتابة بإصبعك)', filled: true, fillColor: surface),
+                  labelText: 'اكتب على الملصق (واسحب الكتابة بإصبعك)', filled: true, fillColor: surface),
             ),
             Row(
               mainAxisAlignment: MainAxisAlignment.spaceEvenly,
@@ -4970,11 +5230,11 @@ class _StickerEditorState extends State<StickerEditor> {
             FilledButton.icon(
               onPressed: busy || picture == null ? null : () => done(true),
               icon: const Icon(Icons.send_rounded),
-              label: const Text('احفظ وابعت'),
+              label: const Text('حفظ وإرسال'),
             ),
             TextButton(
               onPressed: busy || picture == null ? null : () => done(false),
-              child: const Text('احفظ بس'),
+              child: const Text('حفظ فقط'),
             ),
           ],
         ),
@@ -5029,7 +5289,7 @@ class _ClipMakerState extends State<ClipMaker> {
         }
         return;
       }
-      if (!await recorder.hasPermission()) return show('اسمحلي بالمايك 🎤');
+      if (!await recorder.hasPermission()) return show('يرجى السماح باستخدام الميكروفون 🎤');
       await player.stop();
       final dir = await getTemporaryDirectory();
       await recorder.start(
@@ -5043,7 +5303,7 @@ class _ClipMakerState extends State<ClipMaker> {
         if (recording) record();
       });
     } catch (e) {
-      show('ما زبط التسجيل: $e');
+      show('تعذر التسجيل: $e');
     }
   }
 
@@ -5054,7 +5314,7 @@ class _ClipMakerState extends State<ClipMaker> {
       ]);
       if (file == null) return;
       final bytes = await file.readAsBytes();
-      if (bytes.length > 600000) return show('المقطع طويل كتير، خليه أقل من 600 كيلو ✂️');
+      if (bytes.length > 600000) return show('المقطع طويل جداً، يجب أن يكون أقل من 600 كيلوبايت ✂️');
       final dot = file.name.lastIndexOf('.');
       var kind = dot < 0 ? 'mp3' : file.name.substring(dot + 1).toLowerCase();
       if (kind == 'mpeg') kind = 'mp3';
@@ -5066,7 +5326,7 @@ class _ClipMakerState extends State<ClipMaker> {
         });
       }
     } catch (e) {
-      show('ما زبط الملف: $e');
+      show('تعذر استخدام الملف: $e');
     }
   }
 
@@ -5076,10 +5336,10 @@ class _ClipMakerState extends State<ClipMaker> {
           source: ImageSource.gallery, maxWidth: 200, maxHeight: 200, imageQuality: 70);
       if (picked == null) return;
       final bytes = await picked.readAsBytes();
-      if (bytes.length > 200000) return show('الصورة كبيرة، جرّب غيرها 🐘');
+      if (bytes.length > 200000) return show('الصورة كبيرة، جرّب صورة أخرى 🐘');
       if (mounted) setState(() => picture = bytes);
     } catch (e) {
-      show('ما زبطت الصورة: $e');
+      show('تعذر استخدام الصورة: $e');
     }
   }
 
@@ -5093,14 +5353,14 @@ class _ClipMakerState extends State<ClipMaker> {
       await player.stop();
       await player.play(DeviceFileSource(file.path));
     } catch (e) {
-      show('ما اشتغل الصوت: $e');
+      show('تعذر تشغيل الصوت: $e');
     }
   }
 
   void done(bool send) {
     final bytes = audio;
-    if (bytes == null || recording) return show('سجّل أو اختار صوت أول 🎤');
-    if (title.text.trim().isEmpty) return show('سمّيه بإشي 😄');
+    if (bytes == null || recording) return show('سجّل صوتاً أو اختر ملفاً صوتياً أولاً 🎤');
+    if (title.text.trim().isEmpty) return show('اكتب له اسماً');
     final image = picture;
     Navigator.pop(
         context,
@@ -5116,7 +5376,7 @@ class _ClipMakerState extends State<ClipMaker> {
   Widget build(BuildContext context) {
     final image = picture;
     return Scaffold(
-      appBar: AppBar(title: const Text('اعمل صوت مضحك 🗣️')),
+      appBar: AppBar(title: const Text('إنشاء صوت مضحك 🗣️')),
       body: SafeArea(
         child: ListView(
           padding: const EdgeInsets.all(20),
@@ -5144,25 +5404,25 @@ class _ClipMakerState extends State<ClipMaker> {
             FilledButton.tonalIcon(
               onPressed: record,
               icon: Icon(recording ? Icons.stop_circle : Icons.mic),
-              label: Text(recording ? 'وقّف التسجيل (لحد 30 ثانية)' : 'سجّل بصوتك'),
+              label: Text(recording ? 'إيقاف التسجيل (حتى 30 ثانية)' : 'سجّل بصوتك'),
             ),
             FilledButton.tonalIcon(
               onPressed: recording ? null : pickAudio,
               icon: const Icon(Icons.audio_file),
-              label: const Text('اختار ملف من التلفون'),
+              label: const Text('اختيار ملف من الهاتف'),
             ),
             if (audio != null && !recording)
               TextButton.icon(
                   onPressed: preview,
                   icon: const Icon(Icons.play_arrow),
-                  label: const Text('اسمعه')),
+                  label: const Text('استماع')),
             const SizedBox(height: 16),
             FilledButton.icon(
               onPressed: () => done(true),
               icon: const Icon(Icons.send_rounded),
-              label: const Text('احفظ وابعت'),
+              label: const Text('حفظ وإرسال'),
             ),
-            TextButton(onPressed: () => done(false), child: const Text('احفظ بس')),
+            TextButton(onPressed: () => done(false), child: const Text('حفظ فقط')),
           ],
         ),
       ),
@@ -5443,7 +5703,7 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
       await saveHiddenMessages();
     } catch (error) {
       if (mounted) setState(() => hiddenMessageIds.remove(id));
-      return show('ما قدرت أحذفها من جهازك: $error');
+      return show('تعذر حذفها من جهازك: $error');
     }
     if (wasLatest && !isGroup) {
       try {
@@ -5560,13 +5820,13 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
   }
 
   Future<void> clearChat() async {
-    if (!await sure('تمسح المحادثة؟ 🧹', 'بتنمسح من عندك بس.', 'امسح')) return;
+    if (!await sure('هل تريد مسح المحادثة؟ 🧹', 'ستُمسح من عندك فقط.', 'مسح')) return;
     if (isGroup) {
       try {
         await seenRef.set({'cleared': FieldValue.serverTimestamp()}, SetOptions(merge: true));
         if (mounted) setState(() => since = Timestamp.now());
       } on FirebaseException catch (e) {
-        show('ما زبط: ${e.code}');
+        show('تعذر التنفيذ: ${e.code}');
       }
       return;
     }
@@ -5580,13 +5840,13 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
       });
       if (mounted) setState(() => since = Timestamp.now());
     } on FirebaseException catch (e) {
-      show('ما زبط: ${e.code}');
+      show('تعذر التنفيذ: ${e.code}');
     }
   }
 
   Future<void> block() async {
     final name = widget.contact.name;
-    if (!await sure('تحظر $name؟ 🚫', 'ما حدا فيكم بيقدر يبعت للتاني، وما بيشوف حالاتك.', 'احظر')) {
+    if (!await sure('هل تريد حظر $name؟ 🚫', 'لن يتمكن أحدكما من مراسلة الآخر، ولن يرى حالاتك.', 'حظر')) {
       return;
     }
     if (!mounted) return;
@@ -5595,7 +5855,7 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
       await friendDoc(me, widget.uid).update({'status': 'blocked'});
       navigator.pop();
     } on FirebaseException catch (e) {
-      show('ما زبط: ${e.code}');
+      show('تعذر التنفيذ: ${e.code}');
     }
   }
 
@@ -5781,7 +6041,7 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
       if (clip != null) return playClip(id, clip, position: position);
       if (audio != null) return play(id, audio, position: position);
     } catch (error) {
-      show('ما زبط التقديم للصوت: $error');
+      show('تعذر تطبيق التعديل على الصوت: $error');
     }
   }
 
@@ -5814,7 +6074,7 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
     } catch (e) {
       activePlaybackId = null;
       if (mounted) setState(() => playing = null);
-      show('ما اشتغل الصوت: $e');
+      show('تعذر تشغيل الصوت: $e');
     }
   }
 
@@ -5838,17 +6098,17 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
           .pickImage(source: source, maxWidth: 1080, maxHeight: 1080, imageQuality: 60);
       if (picked == null) return;
       final bytes = await picked.readAsBytes();
-      if (bytes.length > 700000) return show('الصورة تقيلة كتير 🐘');
+      if (bytes.length > 700000) return show('الصورة كبيرة جداً 🐘');
       await deliver('📷 صورة', {'text': '', 'image': Blob(bytes)});
     } catch (e) {
-      show('ما زبطت الصورة: $e');
+      show('تعذر استخدام الصورة: $e');
     }
   }
 
   Widget stickerFace(String sticker) {
     if (sticker.startsWith('stickers/')) {
       return Image.asset(sticker,
-          width: 150, errorBuilder: (_, __, ___) => const Text('🤷 حدّث التطبيق'));
+          width: 150, errorBuilder: (_, __, ___) => const Text('حدّث التطبيق'));
     }
     final parts = sticker.split('|');
     return Column(
@@ -5871,15 +6131,15 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
     try {
       unawaited((ref ?? myStickers.doc())
           .set(draft.data)
-          .catchError((_) => show('ما انحفظ الملصق، تأكد من الرولز')));
+          .catchError((_) => show('تعذر حفظ الملصق، تحقق من الأذونات')));
       if (draft.send) {
         await deliver(
             '🤪 ملصق', {'text': '', 'sticker': 'custom', 'image': draft.data['data'] as Blob});
       } else {
-        show('انحفظ بملصقاتك 🤩');
+        show('تم الحفظ في ملصقاتك 🤩');
       }
     } catch (e) {
-      show('ما زبط الملصق: $e');
+      show('تعذر إنشاء الملصق: $e');
     }
   }
 
@@ -5892,7 +6152,7 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
           children: [
             ListTile(
               leading: const Icon(Icons.photo_camera, color: blue),
-              title: const Text('صوّر هلأ 📸'),
+              title: const Text('التقاط صورة الآن 📸'),
               onTap: () => Navigator.pop(sheet, ImageSource.camera),
             ),
             ListTile(
@@ -5911,7 +6171,7 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
       if (picked == null) return;
       await editSticker(await picked.readAsBytes());
     } catch (e) {
-      show('ما زبطت الصورة: $e');
+      show('تعذر استخدام الصورة: $e');
     }
   }
 
@@ -5960,9 +6220,9 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
                   if (m['image'] != null) 'image': m['image'],
                 }
               : {'data': m['image']});
-      show('انضاف للمفضلة ⭐');
+      show('تمت الإضافة إلى المفضلة ⭐');
     } on FirebaseException catch (e) {
-      show('ما زبط: ${e.code}');
+      show('تعذر التنفيذ: ${e.code}');
     }
   }
 
@@ -5973,25 +6233,25 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
       ]);
       if (picked == null || !mounted) return;
       final name = picked.name.isEmpty ? 'sticker.gif' : picked.name;
-      if (!name.toLowerCase().endsWith('.gif')) return show('اختار ملف GIF فقط 🎞️');
+      if (!name.toLowerCase().endsWith('.gif')) return show('اختر ملف GIF فقط 🎞️');
       final length = await picked.length();
       if (length > 700000) return show('حجم الملصق المتحرك يجب أن يكون أقل من 700 كيلوبايت 🐘');
       final bytes = await picked.readAsBytes();
       final valid = bytes.length >= 6 &&
           (String.fromCharCodes(bytes.take(6)) == 'GIF87a' ||
               String.fromCharCodes(bytes.take(6)) == 'GIF89a');
-      if (!valid) return show('الملف المختار مش GIF صالح 😕');
+      if (!valid) return show('الملف المختار ليس GIF صالحاً');
       await myStickers.add({
         'kind': 'gif',
         'name': name,
         'data': Blob(bytes),
         'createdAt': FieldValue.serverTimestamp(),
       });
-      show('انضاف الملصق المتحرك 🤩');
+      show('تمت إضافة الملصق المتحرك 🤩');
     } on FirebaseException catch (e) {
-      show('ما انحفظ الملصق: ${e.code}');
+      show('تعذر حفظ الملصق: ${e.code}');
     } catch (e) {
-      show('ما زبط ملف GIF: $e');
+      show('تعذر استخدام ملف GIF: $e');
     }
   }
 
@@ -6253,7 +6513,7 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
     if (visible.isEmpty) {
       return Center(
         child: Text(
-          onlyFavoriteStickers ? 'اضغط ⭐ على أي ملصق ليظهر هنا' : 'ما في ملصقات لعرضها حالياً',
+          onlyFavoriteStickers ? 'اضغط ⭐ على أي ملصق ليظهر هنا' : 'لا توجد ملصقات لعرضها حالياً',
           style: const TextStyle(color: grey),
         ),
       );
@@ -6431,7 +6691,7 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
     unawaited(myStickers
         .add(draft.data)
         .then<void>((_) {})
-        .catchError((_) => show('ما انحفظ الصوت، تأكد من الرولز')));
+        .catchError((_) => show('تعذر حفظ الصوت، تحقق من الأذونات')));
     if (draft.send) await sendOwnClip(draft.data);
   }
 
@@ -6457,12 +6717,12 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
         if (thumb != null) 'thumb': Blob(thumb),
       });
     } catch (e) {
-      show('ما انبعت: ${e is FirebaseException ? e.code : e}');
+      show('تعذر الإرسال: ${e is FirebaseException ? e.code : e}');
     }
   }
 
   Future<void> sendVideo(ImageSource source) async {
-    if (uploading != null) return show('استنى اللي قبله يخلص ⏳');
+    if (uploading != null) return show('انتظر حتى ينتهي الإرسال السابق ⏳');
     try {
       final picked =
           await ImagePicker().pickVideo(source: source);
@@ -6477,40 +6737,42 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
   }
 
   Future<void> sendFile() async {
-    if (uploading != null) return show('استنى اللي قبله يخلص ⏳');
+    if (uploading != null) return show('انتظر حتى ينتهي الإرسال السابق ⏳');
     try {
       final picked = await openFile();
       if (picked == null || !mounted) return;
-      if (await picked.length() > maxFile) return show('أقصى حجم للملف 10 ميجا 🐘');
+      if (await picked.length() > maxFile) return show('الحد الأقصى لحجم الملف 10 ميجابايت 🐘');
       setState(() => uploading = 0);
-      await sendBig('file', picked.name.isEmpty ? 'file' : picked.name, await picked.readAsBytes(), null);
+      final name = picked.name.isEmpty ? 'file' : picked.name;
+      final bytes = await picked.readAsBytes();
+      await sendBig('file', name, bytes, isPictureName(name) ? await imageThumb(bytes) : null);
     } catch (e) {
-      show('ما زبط الملف: $e');
+      show('تعذر استخدام الملف: $e');
     }
     if (mounted) setState(() => uploading = null);
   }
 
   // Pick an animated GIF from the phone and keep the original bytes intact.
   Future<void> pickGif() async {
-    if (uploading != null) return show('استنى اللي قبله يخلص ⏳');
+    if (uploading != null) return show('انتظر حتى ينتهي الإرسال السابق ⏳');
     try {
       final picked = await openFile(acceptedTypeGroups: [
         XTypeGroup(label: 'GIF متحرك', extensions: ['gif'], mimeTypes: ['image/gif'])
       ]);
       if (picked == null || !mounted) return;
       final name = picked.name.isEmpty ? 'sticker.gif' : picked.name;
-      if (!name.toLowerCase().endsWith('.gif')) return show('اختار ملف GIF فقط 🎞️');
+      if (!name.toLowerCase().endsWith('.gif')) return show('اختر ملف GIF فقط 🎞️');
       final length = await picked.length();
-      if (length > maxFile) return show('حجم GIF أكبر من 10 ميجا 🐘');
+      if (length > maxFile) return show('حجم GIF أكبر من 10 ميجابايت 🐘');
       final bytes = await picked.readAsBytes();
       final valid = bytes.length >= 6 &&
           (String.fromCharCodes(bytes.take(6)) == 'GIF87a' ||
               String.fromCharCodes(bytes.take(6)) == 'GIF89a');
-      if (!valid) return show('الملف المختار مش GIF صالح 😕');
+      if (!valid) return show('الملف المختار ليس GIF صالحاً');
       setState(() => uploading = 0);
       await sendBig('gif', name, bytes, null);
     } catch (e) {
-      show('ما زبط ملف GIF: $e');
+      show('تعذر استخدام ملف GIF: $e');
     }
     if (mounted) setState(() => uploading = null);
   }
@@ -6541,10 +6803,10 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
       } else {
         final opened = await native
             .invokeMethod<bool>('save', {'path': file.path, 'name': name, 'open': true});
-        if (opened != true) show('انحفظ بالتنزيلات 📥');
+        if (opened != true) show('تم الحفظ في التنزيلات 📥');
       }
     } catch (e) {
-      show('ما نزل: ${e is FirebaseException ? e.code : e}');
+      show('تعذر التنزيل: ${e is FirebaseException ? e.code : e}');
     } finally {
       loading.remove(id);
       if (mounted) setState(() {});
@@ -6554,7 +6816,7 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
   Widget bigBubble(Map<String, dynamic> m, Color color) {
     final fileId = '${m['file']}';
     final busy = loading.contains(fileId);
-    final size = '${((m['size'] as num) / 1000000).toStringAsFixed(1)} ميجا';
+    final size = '${((m['size'] as num) / 1000000).toStringAsFixed(1)} ميجابايت';
     final thumb = m['thumb'] as Blob?;
     if (m['kind'] == 'gif') {
       final future = gifFiles.putIfAbsent(
@@ -6568,25 +6830,34 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
           if (snap.hasError) return Text('تعذر تحميل GIF 😕', style: TextStyle(color: color));
           if (!snap.hasData) {
             return const SizedBox(
-              width: 190,
-              height: 130,
+              width: 240,
+              height: 150,
               child: Center(child: CircularProgressIndicator(strokeWidth: 2)),
             );
           }
           return InkWell(
             onTap: () => openBig(m),
-            child: ClipRRect(
-              borderRadius: BorderRadius.circular(12),
-              child: Image.file(
-                snap.data!,
-                width: 220,
-                height: 180,
-                fit: BoxFit.contain,
-                gaplessPlayback: true,
-              ),
+            child: Image.file(
+              snap.data!,
+              width: 240,
+              height: 190,
+              fit: BoxFit.cover,
+              gaplessPlayback: true,
             ),
           );
         },
+      );
+    }
+    if (m['kind'] == 'file' && thumb != null) {
+      return InkWell(
+        onTap: () => openBig(m),
+        child: Stack(
+          alignment: Alignment.center,
+          children: [
+            Image.memory(thumb.bytes, width: 240, gaplessPlayback: true),
+            if (busy) const CircularProgressIndicator(color: Colors.white),
+          ],
+        ),
       );
     }
     return InkWell(
@@ -6595,12 +6866,9 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
           ? Stack(
               alignment: Alignment.center,
               children: [
-                ClipRRect(
-                  borderRadius: BorderRadius.circular(12),
-                  child: thumb == null
-                      ? Container(width: 220, height: 140, color: Colors.black)
-                      : Image.memory(thumb.bytes, width: 220, gaplessPlayback: true),
-                ),
+                thumb == null
+                    ? Container(width: 240, height: 150, color: Colors.black)
+                    : Image.memory(thumb.bytes, width: 240, gaplessPlayback: true),
                 busy
                     ? const CircularProgressIndicator(color: Colors.white)
                     : const Icon(Icons.play_circle_fill, size: 56, color: Colors.white),
@@ -6731,7 +6999,7 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
       unawaited(server(isGroup ? 'notifyGroup' : 'notify',
           {'to': widget.uid, 'messageId': messageRef.id}));
     } on FirebaseException catch (e) {
-      show('ما انبعتت: ${e.code}');
+      show('تعذر الإرسال: ${e.code}');
     }
   }
 
@@ -6745,7 +7013,7 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
 
   Future<void> startRecording() async {
     try {
-      if (!await recorder.hasPermission()) return show('اسمحلي بالمايك، كيف بدي أسمعك؟ 🎤');
+      if (!await recorder.hasPermission()) return show('يرجى السماح باستخدام الميكروفون 🎤');
       final dir = await getTemporaryDirectory();
       await recorder.start(
         const RecordConfig(
@@ -6762,7 +7030,7 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
         if (seconds >= 60) stopRecording(true);
       });
     } catch (e) {
-      show('ما زبط التسجيل: $e');
+      show('تعذر التسجيل: $e');
     }
   }
 
@@ -6783,7 +7051,7 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
         'secs': length,
       });
     } catch (e) {
-      show('ما زبط التسجيل: $e');
+      show('تعذر التسجيل: $e');
     }
   }
 
@@ -6816,7 +7084,7 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
     } catch (e) {
       activePlaybackId = null;
       if (mounted) setState(() => playing = null);
-      show('ما اشتغل الصوت: $e');
+      show('تعذر تشغيل الصوت: $e');
     }
   }
 
@@ -6824,7 +7092,7 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
     try {
       await messages.doc(id).update({'reactions.$me': remove ? FieldValue.delete() : emoji});
     } on FirebaseException catch (e) {
-      show('ما زبط: ${e.code}');
+      show('تعذر التنفيذ: ${e.code}');
     }
   }
 
@@ -6876,7 +7144,7 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
       }
       final detail = error.code == 'permission-denied'
           ? 'قواعد Firestore لا تسمح بتعديل الرسالة المحذوفة (' + error.code + ')'
-          : 'ما قدرت أزيل الرسالة لدى الجميع: ' + error.code;
+          : 'تعذر حذف الرسالة لدى الجميع: ' + error.code;
       return show(detail);
     }
 
@@ -6988,7 +7256,7 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
             if (isGroup && m['from'] == me)
               ListTile(
                 leading: const Icon(Icons.visibility_outlined),
-                title: const Text('مين شافها؟'),
+                title: const Text('من شاهدها؟'),
                 onTap: () {
                   Navigator.pop(sheet);
                   whoSaw(m);
@@ -6997,7 +7265,7 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
             if (m['clip'] == 'custom' || m['sticker'] == 'custom')
               ListTile(
                 leading: const Icon(Icons.star, color: Colors.amber),
-                title: const Text('ضيفه للمفضلة'),
+                title: const Text('إضافة إلى المفضلة'),
                 onTap: () {
                   Navigator.pop(sheet);
                   keep(m);
@@ -7006,7 +7274,7 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
             if (m['image'] != null && m['clip'] == null)
               ListTile(
                 leading: const Icon(Icons.content_cut),
-                title: Text(m['sticker'] != null ? 'عدّل عليه' : 'اعملها ملصق'),
+                title: Text(m['sticker'] != null ? 'تعديل' : 'تحويلها إلى ملصق'),
                 onTap: () {
                   Navigator.pop(sheet);
                   editSticker((m['image'] as Blob).bytes, saved: {});
@@ -7086,7 +7354,7 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
       builder: (dialog) => AlertDialog(
         title: const Text('شاهدها'),
         content: ids.isEmpty
-            ? const Text('لسا ما حدا شافها')
+            ? const Text('لم يشاهدها أحد بعد')
             : Column(
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.start,
@@ -7192,24 +7460,89 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
     );
   }
 
-  Widget ticks(Map<String, dynamic> m, bool pending) {
+  Widget ticks(Map<String, dynamic> m, bool pending, {bool dark = false}) {
+    final off = dark ? Colors.white70 : grey;
+    final on = dark ? const Color(0xFF8BE9FF) : blue;
     if (isGroup) {
-      if (pending) return const Icon(Icons.access_time, size: 17, color: grey);
+      if (pending) return Icon(Icons.access_time, size: 15, color: off);
       final seen = ((m['seenBy'] as List?) ?? const []).length;
       final others = groupMembers.length - 1;
-      if (seen == 0) return const Icon(Icons.done, size: 17, color: grey);
-      return Icon(Icons.done_all, size: 17, color: others > 0 && seen >= others ? blue : grey);
+      if (seen == 0) return Icon(Icons.done, size: 15, color: off);
+      return Icon(Icons.done_all, size: 15, color: others > 0 && seen >= others ? on : off);
     }
     final read = m['read'] == true;
     final got = read || m['got'] == true;
     return Icon(
       pending ? Icons.access_time : (got ? Icons.done_all : Icons.done),
-      size: 17,
-      color: read ? blue : grey,
+      size: 15,
+      color: read ? on : off,
     );
   }
 
-  Widget bubble(String id, Map<String, dynamic> m, bool pending) {
+  // Time and read marks, kept small at the bottom-left corner of a message.
+  // mode 0: inside a text bubble, 1: over a picture or video, 2: under a sticker.
+  Widget stamp(Map<String, dynamic> m, bool mine, bool pending, int mode) {
+    final at = (m['at'] as Timestamp?)?.toDate() ?? DateTime.now();
+    final dark = mode == 1 || (mode == 0 && mine);
+    final color = mode == 1 ? Colors.white : (dark ? Colors.white70 : grey);
+    final row = Row(
+      textDirection: TextDirection.ltr,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Text(formatClock(at),
+            style: TextStyle(
+              fontSize: 11,
+              color: color,
+              shadows: mode == 1 ? const [Shadow(blurRadius: 3, color: Colors.black54)] : null,
+            )),
+        if (mine) const SizedBox(width: 3),
+        if (mine) ticks(m, pending, dark: dark),
+      ],
+    );
+    if (mode != 2) return row;
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+      decoration: BoxDecoration(
+        color: const Color(0xE6FFFFFF),
+        borderRadius: BorderRadius.circular(10),
+      ),
+      child: row,
+    );
+  }
+
+  // The time sits on a soft shadow in the corner so it can be read on any picture.
+  Widget overlay(Widget media, Map<String, dynamic> m, bool mine, bool pending) {
+    return Stack(
+      children: [
+        media,
+        Positioned.fill(
+          child: IgnorePointer(
+            child: DecoratedBox(
+              decoration: const BoxDecoration(
+                gradient: RadialGradient(
+                  center: Alignment.bottomLeft,
+                  radius: 0.5,
+                  colors: [Color(0x8C000000), Color(0x00000000)],
+                ),
+              ),
+            ),
+          ),
+        ),
+        Positioned(left: 8, bottom: 6, child: stamp(m, mine, pending, 1)),
+      ],
+    );
+  }
+
+  Widget maybeIntrinsic(bool on, Widget child) => on ? IntrinsicWidth(child: child) : child;
+
+  Widget senderAvatar(String uid) => Padding(
+        padding: const EdgeInsetsDirectional.only(end: 6, bottom: 8),
+        child: Avatar(Contact(nameOf(uid), '', '', 0, memberColor(uid), false, uid: uid),
+            radius: 14),
+      );
+
+  Widget bubble(String id, Map<String, dynamic> m, bool pending,
+      {bool head = true, bool tail = true}) {
     final mine = m['from'] == me;
     final removed = m['deleted'] == true ||
         optimisticDeletedMessageIds.contains(id) ||
@@ -7226,6 +7559,14 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
     final reactions =
         counts.entries.map((e) => e.value > 1 ? '${e.key} ${e.value}' : e.key).join('  ');
     final secs = (m['secs'] as num?)?.toInt() ?? 0;
+    final plainPicture = !removed && m['file'] == null && image != null && sticker == null && clip == null;
+    final bigMedia = !removed &&
+        m['file'] != null &&
+        (m['kind'] == 'video' || m['kind'] == 'gif' || (m['kind'] == 'file' && m['thumb'] != null));
+    final media = plainPicture || bigMedia;
+    final isSticker = !removed && m['file'] == null && clip == null && sticker != null;
+    final textOnly = !removed && m['file'] == null && image == null && sticker == null &&
+        clip == null && audio == null;
     // Only a message that has just arrived pops in.
     final at = (m['at'] as Timestamp?)?.toDate();
     final fresh = at == null || DateTime.now().difference(at).inSeconds < 5;
@@ -7237,7 +7578,13 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
       builder: (_, scale, child) => Transform.scale(scale: scale, child: child),
       child: Align(
       alignment: mine ? Alignment.centerLeft : Alignment.centerRight,
-      child: GestureDetector(
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.end,
+        children: [
+        if (isGroup && !mine)
+          SizedBox(width: 34, child: tail ? senderAvatar('${m['from']}') : null),
+        Flexible(child: GestureDetector(
         onLongPress: () {
           HapticFeedback.mediumImpact();
           if (removed) return removedOptions(id);
@@ -7248,21 +7595,24 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
           children: [
             Container(
               constraints: const BoxConstraints(maxWidth: 280),
-              margin: EdgeInsets.only(bottom: removed || (reactions.isEmpty && !mine) ? 8 : 2),
-              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 11),
+              margin: EdgeInsets.only(bottom: removed || reactions.isEmpty ? 8 : 2),
+              padding: media || isSticker
+                  ? EdgeInsets.zero
+                  : const EdgeInsets.symmetric(horizontal: 13, vertical: 7),
+              clipBehavior: Clip.antiAlias,
               decoration: BoxDecoration(
                 color: removed
                     ? const Color(0xFFF0F2F5)
                     : (sticker != null ? Colors.transparent : (mine ? blue : Colors.white)),
                 borderRadius: BorderRadius.circular(20),
               ),
-              child: Column(
+              child: maybeIntrinsic(textOnly || isSticker || removed, Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  if (isGroup && !mine && !removed)
+                  if (isGroup && !mine && !removed && head)
                     Padding(
-                      padding: const EdgeInsets.only(bottom: 3),
+                      padding: EdgeInsets.fromLTRB(media ? 12 : 0, media ? 8 : 0, media ? 12 : 0, 3),
                       child: Text(nameOf(m['from']),
                           style: TextStyle(
                               fontSize: 12,
@@ -7283,7 +7633,7 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
                     )
                   else if (m['reply'] != null)
                     Container(
-                      margin: const EdgeInsets.only(bottom: 6),
+                      margin: EdgeInsets.fromLTRB(media ? 12 : 0, media ? 8 : 0, media ? 12 : 0, 6),
                       padding: const EdgeInsetsDirectional.only(start: 8),
                       decoration: BoxDecoration(
                         border: BorderDirectional(start: BorderSide(color: color, width: 3)),
@@ -7296,7 +7646,7 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
                       ),
                     ),
                   if (!removed && m['file'] != null)
-                    bigBubble(m, color)
+                    (bigMedia ? overlay(bigBubble(m, color), m, mine, pending) : bigBubble(m, color))
                   else if (!removed && image != null && sticker == null && clip == null)
                     GestureDetector(
                       onTap: () => Navigator.push(
@@ -7311,10 +7661,9 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
                           ),
                         ),
                       ),
-                      child: ClipRRect(
-                        borderRadius: BorderRadius.circular(12),
-                        child: Image.memory(image.bytes, width: 240, gaplessPlayback: true),
-                      ),
+                      child: overlay(
+                          Image.memory(image.bytes, width: 240, gaplessPlayback: true),
+                          m, mine, pending),
                     )
                   else if (!removed && image != null && clip == null)
                     Image.memory(image.bytes, width: 150, gaplessPlayback: true)
@@ -7430,18 +7779,26 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
                     )
                   else if (!removed)
                     mentionText('${m['text']}', color, mine),
+                  if (!removed && !media)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 2),
+                      child: Align(
+                        alignment: Alignment.bottomLeft,
+                        child: stamp(m, mine, pending, isSticker ? 2 : 0),
+                      ),
+                    ),
                 ],
-              ),
+              )),
             ),
             if (!removed && reactions.isNotEmpty)
               Padding(
-                padding: EdgeInsets.only(bottom: mine ? 2 : 8),
+                padding: const EdgeInsets.only(bottom: 8),
                 child: Text(reactions, style: const TextStyle(fontSize: 18)),
               ),
-            if (mine && !removed)
-              Padding(padding: const EdgeInsets.only(bottom: 8), child: ticks(m, pending)),
           ],
         ),
+      )),
+      ],
       ),
     ));
   }
@@ -7479,7 +7836,7 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
               onPressed: () => stopRecording(false),
               icon: const Icon(Icons.delete, color: Colors.redAccent)),
           Expanded(
-            child: Text('🔴 طربنا يا فنان... 0:${seconds.toString().padLeft(2, '0')}',
+            child: Text('🔴 جارٍ التسجيل... 0:${seconds.toString().padLeft(2, '0')}',
                 textAlign: TextAlign.center,
                 style: const TextStyle(fontSize: 16, color: navy)),
           ),
@@ -7564,7 +7921,7 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
                 style: const TextStyle(color: navy),
                 cursorColor: blue,
                 decoration: const InputDecoration(
-                    hintText: 'دوّر بالمحادثة...',
+                    hintText: 'ابحث في المحادثة...',
                     hintStyle: TextStyle(color: grey),
                     border: InputBorder.none),
               ),
@@ -7669,7 +8026,7 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
                 stream: stream,
                 builder: (context, snap) {
                   if (snap.hasError) {
-                    return const Center(child: Text('ما بتقدروا تحكوا مع بعض هلأ 🚫'));
+                    return const Center(child: Text('لا يمكنكما التراسل الآن 🚫'));
                   }
                   if (snap.hasData && !snap.data!.metadata.isFromCache) serverSeen = true;
                   if (!hiddenMessagesReady ||
@@ -7687,11 +8044,11 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
                     return from == null || at == null || at.compareTo(from) > 0;
                   }).where((d) => !hiddenMessageIds.contains(d.id)).toList();
                   if (snap.hasData && docs.isEmpty && wanted.isNotEmpty) {
-                    return const Center(child: Text('ما لقيت إشي 🔍'));
+                    return const Center(child: Text('لا توجد نتائج 🔍'));
                   }
                   if (snap.hasData && docs.isEmpty) {
                     return const Center(
-                        child: Text('ولا كلمة؟ 🦗\nابدأ إنت وقول الو',
+                        child: Text('لا توجد رسائل بعد\nابدأ المحادثة',
                             textAlign: TextAlign.center,
                             style: TextStyle(fontSize: 18, color: grey)));
                   }
@@ -7703,10 +8060,38 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
                     findChildIndexCallback: (key) => places[(key as ValueKey<String>).value],
                     itemBuilder: (context, index) {
                       final d = docs[index];
-                      return bubble(
-                        d.id,
-                        d.data(),
-                        d.metadata.hasPendingWrites,
+                      DateTime when(QueryDocumentSnapshot<Map<String, dynamic>> x) =>
+                          (x.data()['at'] as Timestamp?)?.toDate() ?? DateTime.now();
+                      final day = when(d);
+                      final older = index + 1 < docs.length ? docs[index + 1] : null;
+                      final newer = index > 0 ? docs[index - 1] : null;
+                      final newDay = older == null || !sameDay(when(older), day);
+                      final head = older == null ||
+                          !sameDay(when(older), day) ||
+                          older.data()['from'] != d.data()['from'];
+                      final tail = newer == null ||
+                          !sameDay(when(newer), day) ||
+                          newer.data()['from'] != d.data()['from'];
+                      return Column(
+                        key: ValueKey<String>(d.id),
+                        children: [
+                          if (newDay)
+                            Center(
+                              child: Container(
+                                margin: const EdgeInsets.symmetric(vertical: 10),
+                                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+                                decoration: BoxDecoration(
+                                  color: const Color(0xFFE3EDF7),
+                                  borderRadius: BorderRadius.circular(12),
+                                ),
+                                child: Text(dayLabel(day),
+                                    style: const TextStyle(
+                                        fontSize: 12, color: grey, fontWeight: FontWeight.w600)),
+                              ),
+                            ),
+                          bubble(d.id, d.data(), d.metadata.hasPendingWrites,
+                              head: head, tail: tail),
+                        ],
                       );
                     },
                   );
@@ -7718,7 +8103,7 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
                 padding: const EdgeInsets.symmetric(horizontal: 16),
                 child: Column(
                   children: [
-                    Text(uploading == 0 ? 'بجهّز... 🎬' : 'برفع ${(uploading! * 100).round()}%'),
+                    Text(uploading == 0 ? 'جارٍ التحضير... 🎬' : 'جارٍ الرفع ${(uploading! * 100).round()}%'),
                     LinearProgressIndicator(value: uploading == 0 ? null : uploading),
                   ],
                 ),
