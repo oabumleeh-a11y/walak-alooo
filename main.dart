@@ -1072,11 +1072,10 @@ class Header extends StatelessWidget {
           gradient: const LinearGradient(
             colors: [
               Color(0xFFEAF4FF),
-              Color(0xFFF7FAFF),
-              Color(0xFFFFF7ED),
+              Color(0xFFF8FBFF),
             ],
-            begin: Alignment.centerRight,
-            end: Alignment.bottomLeft,
+            begin: Alignment.topCenter,
+            end: Alignment.bottomCenter,
           ),
           border: const Border(bottom: BorderSide(color: Color(0xFFE2EAF3))),
           borderRadius: const BorderRadius.vertical(bottom: Radius.circular(18)),
@@ -3492,6 +3491,7 @@ class _ChatsPageState extends State<ChatsPage> {
       db.collection('groups').where('members', arrayContains: me).snapshots();
   late final groupSeen = db.collection('users').doc(me).collection('seen').snapshots();
   final Map<String, Stream<QuerySnapshot<Map<String, dynamic>>>> _statusFeeds = {};
+  String filter = 'all';
 
   Stream<QuerySnapshot<Map<String, dynamic>>> statusFeed(String uid) =>
       _statusFeeds.putIfAbsent(
@@ -3520,21 +3520,28 @@ class _ChatsPageState extends State<ChatsPage> {
     Navigator.push(context, MaterialPageRoute(builder: (_) => const SearchPage()));
   }
 
-  Future<void> deleteChat(String uid, String name) async {
-    final yes = await showDialog<bool>(
+  Future<bool> confirm(String title, String text, String yes) async {
+    final answer = await showDialog<bool>(
       context: context,
       builder: (dialog) => AlertDialog(
-        title: const Text('هل أنت متأكد؟ 🗑️'),
-        content: Text('ستُحذف محادثة $name من عندك فقط، وتبقى الصداقة قائمة.'),
+        title: Text(title),
+        content: Text(text),
         actions: [
           TextButton(onPressed: () => Navigator.pop(dialog, false), child: const Text('إلغاء')),
           TextButton(
               onPressed: () => Navigator.pop(dialog, true),
-              child: const Text('حذف', style: TextStyle(color: Colors.red))),
+              child: Text(yes, style: const TextStyle(color: Colors.red))),
         ],
       ),
     );
-    if (yes != true) return;
+    return answer == true;
+  }
+
+  // Clear the messages but keep the chat in the list, empty.
+  Future<void> clearChat(String uid, String name) async {
+    if (!await confirm('مسح محتوى الدردشة', 'ستُمسح رسائل $name من عندك فقط، وتبقى الدردشة فارغة.', 'مسح')) {
+      return;
+    }
     try {
       await friendDoc(me, uid).update({
         'cleared': FieldValue.serverTimestamp(),
@@ -3546,6 +3553,128 @@ class _ChatsPageState extends State<ChatsPage> {
     } on FirebaseException catch (e) {
       show('تعذر التنفيذ: ${e.code}');
     }
+  }
+
+  // Take the chat out of the list. It comes back from the new chat button (+),
+  // or by itself when a new message arrives.
+  Future<void> removeChat(String uid, String name) async {
+    if (!await confirm('حذف الدردشة',
+        'ستُحذف الدردشة مع $name من القائمة ومن عندك فقط. يمكنك استعادتها من زر المحادثة الجديدة (+)، وتبقى الصداقة قائمة.',
+        'حذف')) {
+      return;
+    }
+    try {
+      await friendDoc(me, uid).update({
+        'cleared': FieldValue.serverTimestamp(),
+        'hiddenAt': FieldValue.serverTimestamp(),
+        'last': FieldValue.delete(),
+        'lastFrom': FieldValue.delete(),
+        'lastAt': FieldValue.delete(),
+        'pinned': FieldValue.delete(),
+        'archived': FieldValue.delete(),
+        'unread': 0,
+      });
+    } on FirebaseException catch (e) {
+      show('تعذر التنفيذ: ${e.code}');
+    }
+  }
+
+  Future<void> setFlag(DocumentReference<Map<String, dynamic>> ref, String field, bool on) async {
+    try {
+      await ref.set({field: on ? true : FieldValue.delete()}, SetOptions(merge: true));
+    } on FirebaseException catch (e) {
+      show('تعذر التنفيذ: ${e.code}');
+    }
+  }
+
+  void optionsSheet(String title, List<(IconData, String, VoidCallback, bool)> items) {
+    showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: Colors.white,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
+      ),
+      builder: (sheet) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(20, 16, 20, 6),
+              child: Text(title,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w800, color: navy)),
+            ),
+            for (final (icon, label, action, danger) in items)
+              ListTile(
+                leading: Icon(icon, color: danger ? Colors.red : navy),
+                title: Text(label, style: TextStyle(color: danger ? Colors.red : ink)),
+                onTap: () {
+                  Navigator.pop(sheet);
+                  action();
+                },
+              ),
+            const SizedBox(height: 6),
+          ],
+        ),
+      ),
+    );
+  }
+
+  void chatOptions(String uid, String name, Map<String, dynamic> data) {
+    final pinned = data['pinned'] == true;
+    final archived = data['archived'] == true;
+    optionsSheet(name, [
+      (
+        pinned ? Icons.push_pin_outlined : Icons.push_pin,
+        pinned ? 'إلغاء التثبيت' : 'تثبيت في الأعلى',
+        () => setFlag(friendDoc(me, uid), 'pinned', !pinned),
+        false
+      ),
+      (
+        archived ? Icons.unarchive_outlined : Icons.archive_outlined,
+        archived ? 'إلغاء الأرشفة' : 'أرشفة',
+        () => setFlag(friendDoc(me, uid), 'archived', !archived),
+        false
+      ),
+      (Icons.cleaning_services_outlined, 'مسح محتوى الدردشة', () => clearChat(uid, name), false),
+      (Icons.delete_outline, 'حذف الدردشة', () => removeChat(uid, name), true),
+    ]);
+  }
+
+  void groupOptions(String gid, String name, Map<String, dynamic>? mine) {
+    final ref = db.collection('users').doc(me).collection('seen').doc(gid);
+    final pinned = mine?['pinned'] == true;
+    final archived = mine?['archived'] == true;
+    optionsSheet(name, [
+      (
+        pinned ? Icons.push_pin_outlined : Icons.push_pin,
+        pinned ? 'إلغاء التثبيت' : 'تثبيت في الأعلى',
+        () => setFlag(ref, 'pinned', !pinned),
+        false
+      ),
+      (
+        archived ? Icons.unarchive_outlined : Icons.archive_outlined,
+        archived ? 'إلغاء الأرشفة' : 'أرشفة',
+        () => setFlag(ref, 'archived', !archived),
+        false
+      ),
+      (
+        Icons.cleaning_services_outlined,
+        'مسح محتوى المجموعة',
+        () async {
+          if (!await confirm('مسح محتوى المجموعة', 'ستُمسح رسائل المجموعة من عندك فقط.', 'مسح')) {
+            return;
+          }
+          try {
+            await ref.set({'cleared': FieldValue.serverTimestamp()}, SetOptions(merge: true));
+          } on FirebaseException catch (e) {
+            show('تعذر التنفيذ: ${e.code}');
+          }
+        },
+        false
+      ),
+    ]);
   }
 
   Future<void> answer(String other, bool accept) async {
@@ -3574,34 +3703,25 @@ class _ChatsPageState extends State<ChatsPage> {
           action: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
-              Tooltip(
-                message: 'بحث',
-                child: Material(
-                  color: const Color(0xFFE6F1FD),
-                  shape: const CircleBorder(side: BorderSide(color: Color(0xFFD3E5F8))),
-                  child: InkWell(
-                    customBorder: const CircleBorder(),
-                    onTap: openSearch,
-                    child: const SizedBox(
-                      width: 44,
-                      height: 44,
-                      child: Icon(Icons.search_rounded, size: 26, color: blue),
-                    ),
-                  ),
-                ),
-              ),
-              const SizedBox(width: 8),
               GestureDetector(
                 onTap: () => Navigator.push(
                     context, MaterialPageRoute(builder: (_) => const ProfilePage())),
-                child: ClipOval(
-                  child: SizedBox(
-                    width: 56,
-                    height: 56,
+                child: Container(
+                  width: 48,
+                  height: 48,
+                  padding: const EdgeInsets.all(2.5),
+                  decoration: const BoxDecoration(
+                    color: Colors.white,
+                    shape: BoxShape.circle,
+                    boxShadow: [
+                      BoxShadow(color: Color(0x2625496B), blurRadius: 8, offset: Offset(0, 2)),
+                    ],
+                  ),
+                  child: ClipOval(
                     child: Avatar(
                       Contact(FirebaseAuth.instance.currentUser!.email!.toUpperCase(), '', '', 0,
                           blue, false, uid: me),
-                      radius: 28,
+                      radius: 22,
                     ),
                   ),
                 ),
@@ -3675,6 +3795,7 @@ class _ChatsPageState extends State<ChatsPage> {
             ),
           ),
         ),
+        filterBar(),
         Expanded(
           child: StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
             stream: friends,
@@ -3719,6 +3840,54 @@ class _ChatsPageState extends State<ChatsPage> {
     ]);
   }
 
+  Widget filterBar() {
+    const items = [
+      ('all', 'الكل'),
+      ('unread', 'غير المقروءة'),
+      ('groups', 'المجموعات'),
+      ('archived', 'المؤرشفة'),
+    ];
+    return SizedBox(
+      height: 46,
+      child: ListView(
+        scrollDirection: Axis.horizontal,
+        padding: const EdgeInsets.fromLTRB(14, 4, 14, 6),
+        children: [
+          for (final (key, label) in items)
+            Padding(
+              padding: const EdgeInsetsDirectional.only(end: 8),
+              child: ChoiceChip(
+                label: Text(label),
+                selected: filter == key,
+                showCheckmark: false,
+                selectedColor: const Color(0xFFDCEBFB),
+                backgroundColor: Colors.white,
+                side: BorderSide(
+                    color: filter == key ? blue : const Color(0xFFDDEAF7)),
+                labelStyle: TextStyle(
+                    fontSize: 13,
+                    fontWeight: filter == key ? FontWeight.w800 : FontWeight.w600,
+                    color: filter == key ? blue : grey),
+                onSelected: (_) => setState(() => filter = key),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
+  bool groupFresh(Map<String, dynamic> data, Map<String, dynamic>? mine) {
+    final seenAt = mine?['at'] as Timestamp?;
+    final cleared = mine?['cleared'] as Timestamp?;
+    final lastAt = data['lastAt'] as Timestamp?;
+    final hidden = cleared != null && (lastAt == null || lastAt.compareTo(cleared) <= 0);
+    return !hidden &&
+        data['lastFrom'] != null &&
+        data['lastFrom'] != me &&
+        lastAt != null &&
+        (seenAt == null || lastAt.compareTo(seenAt) > 0);
+  }
+
   Widget mergedList(List<QueryDocumentSnapshot<Map<String, dynamic>>> docs,
       int Function(Map<String, dynamic>) when) {
     return StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
@@ -3730,14 +3899,63 @@ class _ChatsPageState extends State<ChatsPage> {
             for (final d in seenSnap.data?.docs ?? <QueryDocumentSnapshot<Map<String, dynamic>>>[])
               d.id: d.data()
           };
-          final rows = <(int, Widget)>[
-            for (final d in docs) (when(d.data()), person(d.id, d.data())),
-            for (final g in groupSnap.data?.docs ?? <QueryDocumentSnapshot<Map<String, dynamic>>>[])
-              (when(g.data()), groupTile(g.id, g.data(), seen[g.id])),
-          ]..sort((a, b) => b.$1.compareTo(a.$1));
+          final rows = <(bool, int, Widget)>[];
+          for (final d in docs) {
+            final x = d.data();
+            final status = x['status'];
+            final archived = x['archived'] == true;
+            final lastAt = x['lastAt'] as Timestamp?;
+            final hiddenAt = x['hiddenAt'] as Timestamp?;
+            if (status == 'friend' &&
+                hiddenAt != null &&
+                (lastAt == null || lastAt.compareTo(hiddenAt) <= 0)) {
+              continue;
+            }
+            final unread = ((x['unread'] as num?) ?? 0) > 0;
+            final keep = switch (filter) {
+              'archived' => archived,
+              'unread' => !archived && unread,
+              'groups' => false,
+              _ => !archived,
+            };
+            if (!keep) continue;
+            rows.add((x['pinned'] == true, when(x), person(d.id, x)));
+          }
+          for (final g in groupSnap.data?.docs ?? <QueryDocumentSnapshot<Map<String, dynamic>>>[]) {
+            final x = g.data();
+            final mine = seen[g.id];
+            final archived = mine?['archived'] == true;
+            final keep = switch (filter) {
+              'archived' => archived,
+              'unread' => !archived && groupFresh(x, mine),
+              _ => !archived,
+            };
+            if (!keep) continue;
+            rows.add((mine?['pinned'] == true, when(x), groupTile(g.id, x, mine)));
+          }
+          rows.sort((a, b) {
+            if (a.$1 != b.$1) return a.$1 ? -1 : 1;
+            return b.$2.compareTo(a.$2);
+          });
+          if (rows.isEmpty) {
+            return Center(
+              child: Padding(
+                padding: const EdgeInsets.all(30),
+                child: Text(
+                  switch (filter) {
+                    'archived' => 'لا توجد محادثات مؤرشفة',
+                    'unread' => 'لا توجد رسائل غير مقروءة 🎉',
+                    'groups' => 'لا توجد مجموعات بعد',
+                    _ => 'لا توجد محادثات',
+                  },
+                  style: const TextStyle(color: grey),
+                ),
+              ),
+            );
+          }
           return ListView(
-            padding: EdgeInsets.zero,
-            children: [for (final r in rows) r.$2],
+            padding: const EdgeInsets.only(bottom: 90),
+            children: [for (final r in rows) r.$3],
           );
         },
       ),
@@ -3764,20 +3982,17 @@ class _ChatsPageState extends State<ChatsPage> {
         : ('${data['lastName'] ?? ''}'.isEmpty || data['lastFrom'] == null
             ? ''
             : '${data['lastName']}: ');
+    final pinned = mine?['pinned'] == true;
     return Container(
-      margin: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
       decoration: BoxDecoration(
-        color: fresh ? const Color(0xFFFAFCFF) : Colors.white,
-        borderRadius: BorderRadius.circular(18),
-        border: Border.all(color: fresh ? const Color(0xFFD7E9FB) : const Color(0xFFE5EDF5)),
-        boxShadow: const [
-          BoxShadow(color: Color(0x0A20384D), blurRadius: 10, offset: Offset(0, 3)),
-        ],
+        color: fresh ? const Color(0xFFF3F9FF) : Colors.white,
+        border: const Border(bottom: BorderSide(color: Color(0xFFEDF2F7))),
       ),
       child: ListTile(
-        contentPadding: const EdgeInsets.symmetric(horizontal: 13, vertical: 6),
-        minVerticalPadding: 9,
-        leading: GroupAvatar(data['photo'] as Blob?, radius: 25),
+        contentPadding: const EdgeInsets.symmetric(horizontal: 14),
+        minVerticalPadding: 8,
+        onLongPress: () => groupOptions(gid, name, mine),
+        leading: GroupAvatar(data['photo'] as Blob?, radius: 25, color: memberColor(gid)),
         title: Text(name,
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
@@ -3813,10 +4028,16 @@ class _ChatsPageState extends State<ChatsPage> {
                   muted: muted,
                 ),
               )
-            else if (muted)
-              const Padding(
-                padding: EdgeInsets.only(top: 4),
-                child: Icon(Icons.notifications_off_outlined, size: 16, color: grey),
+            else if (muted || pinned)
+              Padding(
+                padding: const EdgeInsets.only(top: 4),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    if (pinned) const Icon(Icons.push_pin, size: 14, color: grey),
+                    if (muted) const Icon(Icons.notifications_off_outlined, size: 15, color: grey),
+                  ],
+                ),
               ),
           ],
         ),
@@ -3868,19 +4089,13 @@ class _ChatsPageState extends State<ChatsPage> {
   }
 
   Widget person(String uid, Map<String, dynamic> data) {
-    const palette = [
-      Color(0xFF26A69A),
-      Color(0xFFEC407A),
-      Color(0xFF42A5F5),
-      Color(0xFFFFA726),
-    ];
     final name = '${data['name']}';
     final c = Contact(
       name.isEmpty ? '؟' : name,
       '',
       '',
       0,
-      palette[uid.codeUnitAt(0) % palette.length],
+      memberColor(uid),
       false,
       uid: uid,
     );
@@ -3918,7 +4133,8 @@ class _ChatsPageState extends State<ChatsPage> {
       );
     } else if (status == 'friend') {
       final lastAt = (data['lastAt'] as Timestamp?)?.toDate();
-      if (lastAt != null || unread > 0) {
+      final pinned = data['pinned'] == true;
+      if (lastAt != null || unread > 0 || pinned) {
         trailing = Column(
           mainAxisAlignment: MainAxisAlignment.center,
           crossAxisAlignment: CrossAxisAlignment.end,
@@ -3926,16 +4142,24 @@ class _ChatsPageState extends State<ChatsPage> {
           children: [
             if (lastAt != null)
               Text(formatClock(lastAt), style: const TextStyle(fontSize: 11, color: grey)),
-            if (unread > 0)
+            if (unread > 0 || pinned)
               Padding(
                 padding: const EdgeInsets.only(top: 4),
-                child: CircleAvatar(
-                  radius: 11,
-                  backgroundColor: blue,
-                  child: Text(
-                    '$unread',
-                    style: const TextStyle(fontSize: 11, color: Colors.white),
-                  ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    if (pinned) const Icon(Icons.push_pin, size: 14, color: grey),
+                    if (pinned && unread > 0) const SizedBox(width: 5),
+                    if (unread > 0)
+                      CircleAvatar(
+                        radius: 11,
+                        backgroundColor: blue,
+                        child: Text(
+                          '$unread',
+                          style: const TextStyle(fontSize: 11, color: Colors.white),
+                        ),
+                      ),
+                  ],
                 ),
               ),
           ],
@@ -3958,24 +4182,13 @@ class _ChatsPageState extends State<ChatsPage> {
         final hasStatus = status == 'friend' && recentStatuses > 0;
 
         return Container(
-          margin: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
           decoration: BoxDecoration(
-            color: unread > 0 ? const Color(0xFFFAFCFF) : Colors.white,
-            borderRadius: BorderRadius.circular(18),
-            border: Border.all(
-              color: unread > 0 ? const Color(0xFFD7E9FB) : const Color(0xFFE5EDF5),
-            ),
-            boxShadow: const [
-              BoxShadow(
-                color: Color(0x0A20384D),
-                blurRadius: 10,
-                offset: Offset(0, 3),
-              ),
-            ],
+            color: unread > 0 ? const Color(0xFFF3F9FF) : Colors.white,
+            border: const Border(bottom: BorderSide(color: Color(0xFFEDF2F7))),
           ),
           child: ListTile(
-            contentPadding: const EdgeInsets.symmetric(horizontal: 13, vertical: 6),
-            minVerticalPadding: 9,
+            contentPadding: const EdgeInsets.symmetric(horizontal: 14),
+            minVerticalPadding: 8,
             leading: GestureDetector(
               behavior: HitTestBehavior.opaque,
               onTap: () {
@@ -4041,9 +4254,16 @@ class _ChatsPageState extends State<ChatsPage> {
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
-                      fontSize: 12,
+                      fontSize: 12.5,
                       fontWeight: unread > 0 ? FontWeight.w700 : FontWeight.normal,
-                      color: unread > 0 ? ink : grey,
+                      fontStyle: lastText == null || '$lastText'.isEmpty
+                          ? FontStyle.italic
+                          : FontStyle.normal,
+                      color: unread > 0
+                          ? ink
+                          : (lastText == null || '$lastText'.isEmpty
+                              ? const Color(0xFF9AA8B5)
+                              : grey),
                     ),
                   ),
                   if (hasStatus)
@@ -4072,7 +4292,7 @@ class _ChatsPageState extends State<ChatsPage> {
               ),
             ),
             trailing: trailing,
-            onLongPress: status == 'friend' ? () => deleteChat(uid, c.name) : null,
+            onLongPress: status == 'friend' ? () => chatOptions(uid, c.name, data) : null,
             onTap: status == 'friend'
                 ? () => Navigator.push(
                       context,
@@ -4213,7 +4433,13 @@ class _NewChatPageState extends State<NewChatPage> {
                           uid: d.id),
                       radius: 22),
                   title: Text('${d.data()['name']}'),
-                  onTap: () => Navigator.pushReplacement(
+                  onTap: () {
+                    if (d.data()['hiddenAt'] != null) {
+                      unawaited(d.reference
+                          .update({'hiddenAt': FieldValue.delete()})
+                          .catchError((Object _) {}));
+                    }
+                    Navigator.pushReplacement(
                     context,
                     MaterialPageRoute(
                       builder: (_) => ChatRoom(
@@ -4225,7 +4451,8 @@ class _NewChatPageState extends State<NewChatPage> {
                             : null,
                       ),
                     ),
-                  ),
+                  );
+                  },
                 ),
             ],
           );
@@ -4379,14 +4606,15 @@ class _NewGroupPageState extends State<NewGroupPage> {
 }
 
 class GroupAvatar extends StatelessWidget {
-  const GroupAvatar(this.photo, {super.key, this.radius = 25});
+  const GroupAvatar(this.photo, {super.key, this.radius = 25, this.color = blue});
   final Blob? photo;
   final double radius;
+  final Color color;
 
   @override
   Widget build(BuildContext context) => CircleAvatar(
         radius: radius,
-        backgroundColor: blue,
+        backgroundColor: color,
         backgroundImage: photo == null ? null : MemoryImage(photo!.bytes),
         child: photo == null ? Icon(Icons.groups, color: Colors.white, size: radius) : null,
       );
@@ -4623,7 +4851,7 @@ class GroupInfoPage extends StatelessWidget {
                   onTap: admin ? () => changePhoto(context) : null,
                   child: Stack(
                     children: [
-                      GroupAvatar(data['photo'] as Blob?, radius: 48),
+                      GroupAvatar(data['photo'] as Blob?, radius: 48, color: memberColor(gid)),
                       if (admin)
                         const PositionedDirectional(
                           end: 0,
@@ -4744,89 +4972,190 @@ class SearchPage extends StatefulWidget {
   State<SearchPage> createState() => _SearchPageState();
 }
 
+class _ChatEntry {
+  _ChatEntry(this.id, this.group, this.name, this.cleared, this.lastAt, this.photo);
+  final String id;
+  final bool group;
+  final String name;
+  final Timestamp? cleared;
+  final Timestamp? lastAt;
+  final Blob? photo;
+}
+
+class _MessageHit {
+  _MessageHit(this.chat, this.text, this.at);
+  final _ChatEntry chat;
+  final String text;
+  final DateTime? at;
+}
+
+// One search for everything: chats, words inside messages, and new people.
 class _SearchPageState extends State<SearchPage> {
   final me = FirebaseAuth.instance.currentUser!.uid;
   final query = TextEditingController();
-  List<MapEntry<String, String>> results = [];
-  final bios = <String, String>{};
-  String message = 'ابحث باسم المستخدم أو الاسم أو الإيميل 🔎';
   Timer? wait;
   int latest = 0;
-  String mode = 'username';
+  List<_ChatEntry> chats = [];
+  List<_MessageHit>? index;
+  bool indexing = false;
+  List<MapEntry<String, String>> people = [];
+  final bios = <String, String>{};
+  String peopleNote = '';
+  bool searchingPeople = false;
+
+  @override
+  void initState() {
+    super.initState();
+    loadChats();
+  }
 
   void show(String text) {
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(text)));
   }
 
-  void typed(String text) {
-    wait?.cancel();
-    wait = Timer(const Duration(milliseconds: 400), () => search(text));
-  }
-
-  void changeMode(String value) {
-    setState(() {
-      mode = value;
-      results = [];
-      bios.clear();
-      message = value == 'phone'
-          ? 'البحث برقم الهاتف سيتاح بعد إعداد التحقق والحماية 🔒'
-          : 'اكتب للبحث 🔎';
-    });
-    if (value != 'phone' && query.text.trim().isNotEmpty) search(query.text);
-  }
-
-  Future<void> search(String text) async {
-    final turn = ++latest;
-    final raw = text.trim();
-    final key = searchKey(raw);
-    var found = <MapEntry<String, String>>[];
-    var note = 'لا توجد نتائج مطابقة 🔎';
+  Future<void> loadChats() async {
     try {
-      if (raw.isEmpty) {
-        note = 'اكتب للبحث 🔎';
-      } else if (mode == 'phone') {
-        note = 'البحث برقم الهاتف يحتاج تأكيد SMS وفهرساً خاصاً لا يكشف أرقام المستخدمين. سنفعّله بعد إعداد خدمة التحقق 🔒';
-      } else if (mode == 'username') {
-        final username = raw.startsWith('@') ? raw.substring(1).toLowerCase() : raw.toLowerCase();
-        if (validUsername(username)) {
-          final claim = (await db.collection('usernames').doc(username).get()).data();
-          final uid = claim?['uid'] as String?;
-          if (uid != null) {
-            final userDoc = await db.collection('users').doc(uid).get();
-            if (userDoc.exists) {
-              final data = userDoc.data() ?? {};
-              found = [MapEntry(uid, '${data['name'] ?? username}')];
-              bios[uid] = '${data['bio'] ?? ''}';
-            }
-          }
-        }
-      } else if (mode == 'email' || key.contains('@')) {
-        final email = raw.toLowerCase();
-        if (!email.contains('/')) {
-          final d = (await db.collection('emails').doc(email).get()).data();
-          if (d != null) found = [MapEntry('${d['uid']}', '${d['name']}')];
-        }
-      } else {
-        final snap = await db
-            .collection('users')
-            .orderBy('search')
-            .startAt([key])
-            .endAt(['$key\uf8ff'])
-            .limit(20)
-            .get();
-        found = [for (final d in snap.docs) MapEntry(d.id, '${d.data()['name']}')];
-        for (final d in snap.docs) {
-          bios[d.id] = '${d.data()['bio'] ?? ''}';
-        }
-      }
+      final friends = await db.collection('users').doc(me).collection('friends').get();
+      final groups = await db.collection('groups').where('members', arrayContains: me).get();
+      final seen = await db.collection('users').doc(me).collection('seen').get();
+      final cut = {for (final d in seen.docs) d.id: d.data()['cleared'] as Timestamp?};
+      final list = <_ChatEntry>[
+        for (final d in friends.docs)
+          if (d.data()['status'] == 'friend')
+            _ChatEntry(d.id, false, '${d.data()['name']}', d.data()['cleared'] as Timestamp?,
+                d.data()['lastAt'] as Timestamp?, null),
+        for (final g in groups.docs)
+          _ChatEntry(g.id, true, '${g.data()['name']}', cut[g.id],
+              g.data()['lastAt'] as Timestamp?, g.data()['photo'] as Blob?),
+      ];
+      if (!mounted) return;
+      setState(() => chats = list);
     } on FirebaseException catch (e) {
-      note = 'تعذر التنفيذ: ${e.code}';
+      show('تعذر التنفيذ: ${e.code}');
     }
-    if (!mounted || turn != latest) return;
+  }
+
+  // The latest messages of the most recent chats are read once and kept in memory,
+  // so typing more letters does not cost anything more.
+  Future<void> loadIndex() async {
+    if (index != null || indexing) return;
+    setState(() => indexing = true);
+    final recent = [...chats]
+      ..sort((a, b) => (b.lastAt?.millisecondsSinceEpoch ?? 0)
+          .compareTo(a.lastAt?.millisecondsSinceEpoch ?? 0));
+    final hits = <_MessageHit>[];
+    await Future.wait([
+      for (final c in recent.take(25))
+        () async {
+          try {
+            final collection = c.group
+                ? db.collection('groups').doc(c.id).collection('messages')
+                : db
+                    .collection('chats')
+                    .doc(([me, c.id]..sort()).join('_'))
+                    .collection('messages');
+            final snap = await collection.orderBy('at', descending: true).limit(60).get();
+            for (final d in snap.docs) {
+              final x = d.data();
+              if (x['deleted'] == true) continue;
+              final text = '${x['text'] ?? ''}';
+              if (text.isEmpty) continue;
+              final at = x['at'] as Timestamp?;
+              if (c.cleared != null && at != null && at.compareTo(c.cleared!) <= 0) continue;
+              hits.add(_MessageHit(c, text, at?.toDate()));
+            }
+          } catch (_) {}
+        }()
+    ]);
+    hits.sort((a, b) => (b.at?.millisecondsSinceEpoch ?? 0).compareTo(a.at?.millisecondsSinceEpoch ?? 0));
+    if (!mounted) return;
     setState(() {
-      results = found.where((r) => r.key != me).toList();
-      message = note;
+      index = hits;
+      indexing = false;
+    });
+  }
+
+  void typed(String text) {
+    setState(() {});
+    wait?.cancel();
+    wait = Timer(const Duration(milliseconds: 350), () {
+      final raw = text.trim();
+      if (raw.length >= 2) loadIndex();
+      searchPeople(raw);
+    });
+  }
+
+  Future<void> searchPeople(String raw) async {
+    final turn = ++latest;
+    if (raw.isEmpty) {
+      setState(() {
+        people = [];
+        peopleNote = '';
+        searchingPeople = false;
+      });
+      return;
+    }
+    setState(() => searchingPeople = true);
+    final key = searchKey(raw);
+    final found = <String, String>{};
+    final digits = raw.replaceAll(RegExp(r'[\s+\-]'), '');
+    final isPhone = RegExp(r'^[0-9]{7,}$').hasMatch(digits);
+    var note = '';
+    final jobs = <Future<void>>[];
+    if (isPhone) {
+      note = 'البحث برقم الهاتف سيتاح لاحقاً بعد إعداد التحقق 🔒';
+    } else {
+      final username = raw.startsWith('@') ? raw.substring(1).toLowerCase() : raw.toLowerCase();
+      if (validUsername(username)) {
+        jobs.add(() async {
+          try {
+            final claim = (await db.collection('usernames').doc(username).get()).data();
+            final uid = claim?['uid'] as String?;
+            if (uid == null) return;
+            final data = (await db.collection('users').doc(uid).get()).data();
+            if (data == null) return;
+            found[uid] = '${data['name'] ?? username}';
+            bios[uid] = '${data['bio'] ?? ''}';
+          } catch (_) {}
+        }());
+      }
+      if (raw.contains('@') && !raw.startsWith('@') && !raw.contains('/')) {
+        jobs.add(() async {
+          try {
+            final d = (await db.collection('emails').doc(raw.toLowerCase()).get()).data();
+            if (d != null) found['${d['uid']}'] = '${d['name']}';
+          } catch (_) {}
+        }());
+      }
+      if (!raw.contains('@')) {
+        jobs.add(() async {
+          try {
+            final snap = await db
+                .collection('users')
+                .orderBy('search')
+                .startAt([key])
+                .endAt(['$key'])
+                .limit(20)
+                .get();
+            for (final d in snap.docs) {
+              found[d.id] = '${d.data()['name']}';
+              bios[d.id] = '${d.data()['bio'] ?? ''}';
+            }
+          } catch (_) {}
+        }());
+      }
+    }
+    await Future.wait(jobs);
+    if (!mounted || turn != latest) return;
+    final friendIds = {for (final c in chats) if (!c.group) c.id};
+    setState(() {
+      people = [
+        for (final e in found.entries)
+          if (e.key != me && !friendIds.contains(e.key)) MapEntry(e.key, e.value)
+      ];
+      peopleNote = note;
+      searchingPeople = false;
     });
   }
 
@@ -4848,6 +5177,52 @@ class _SearchPageState extends State<SearchPage> {
     }
   }
 
+  void open(_ChatEntry c, {String? find}) {
+    Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => ChatRoom(
+          contact: Contact(c.name, '', '', 0, memberColor(c.id), false, uid: c.group ? null : c.id),
+          uid: c.id,
+          group: c.group,
+          cleared: c.cleared,
+          findText: find,
+        ),
+      ),
+    );
+  }
+
+  Widget avatarOf(_ChatEntry c) => c.group
+      ? GroupAvatar(c.photo, radius: 22, color: memberColor(c.id))
+      : Avatar(Contact(c.name.isEmpty ? '؟' : c.name, '', '', 0, memberColor(c.id), false, uid: c.id),
+          radius: 22);
+
+  Widget heading(String text) => Padding(
+        padding: const EdgeInsets.fromLTRB(16, 14, 16, 4),
+        child: Text(text, style: const TextStyle(color: grey, fontWeight: FontWeight.w800)),
+      );
+
+  Widget snippet(String text, String wanted) {
+    const base = TextStyle(fontSize: 13, color: grey);
+    final normal = searchKey(text);
+    final at = normal.indexOf(wanted);
+    if (at < 0 || normal.length != text.length) {
+      return Text(text, maxLines: 2, overflow: TextOverflow.ellipsis, style: base);
+    }
+    final from = math.max(0, at - 24);
+    return Text.rich(
+      TextSpan(style: base, children: [
+        TextSpan(text: (from > 0 ? '…' : '') + text.substring(from, at)),
+        TextSpan(
+            text: text.substring(at, at + wanted.length),
+            style: const TextStyle(color: blue, fontWeight: FontWeight.w800)),
+        TextSpan(text: text.substring(at + wanted.length)),
+      ]),
+      maxLines: 2,
+      overflow: TextOverflow.ellipsis,
+    );
+  }
+
   @override
   void dispose() {
     wait?.cancel();
@@ -4857,6 +5232,19 @@ class _SearchPageState extends State<SearchPage> {
 
   @override
   Widget build(BuildContext context) {
+    final raw = query.text.trim();
+    final wanted = searchKey(raw);
+    final chatHits = raw.isEmpty ? <_ChatEntry>[] : [for (final c in chats) if (searchKey(c.name).contains(wanted)) c];
+    final messageHits = raw.length < 2 || index == null
+        ? <_MessageHit>[]
+        : [for (final h in index!) if (searchKey(h.text).contains(wanted)) h].take(40).toList();
+    final nothing = raw.isNotEmpty &&
+        chatHits.isEmpty &&
+        messageHits.isEmpty &&
+        people.isEmpty &&
+        peopleNote.isEmpty &&
+        !indexing &&
+        !searchingPeople;
     return Scaffold(
       appBar: AppBar(
         title: TextField(
@@ -4865,83 +5253,81 @@ class _SearchPageState extends State<SearchPage> {
           onChanged: typed,
           style: const TextStyle(color: navy),
           cursorColor: blue,
-          textDirection: mode == 'phone' ? TextDirection.ltr : TextDirection.rtl,
-          keyboardType: mode == 'phone' ? TextInputType.phone : TextInputType.text,
-          decoration: InputDecoration(
-            hintText: mode == 'username'
-                ? 'اسم المستخدم مثل walak_123'
-                : mode == 'phone'
-                    ? 'رقم الهاتف'
-                    : mode == 'email'
-                        ? 'البريد الإلكتروني'
-                        : 'الاسم',
-            hintStyle: const TextStyle(color: grey),
+          decoration: const InputDecoration(
+            hintText: 'ابحث عن محادثة أو رسالة أو شخص جديد',
+            hintStyle: TextStyle(color: grey),
             border: InputBorder.none,
           ),
         ),
+        bottom: indexing || searchingPeople
+            ? const PreferredSize(
+                preferredSize: Size.fromHeight(2), child: LinearProgressIndicator(minHeight: 2))
+            : null,
       ),
-      body: Column(
-        children: [
-          Padding(
-            padding: const EdgeInsets.fromLTRB(12, 12, 12, 4),
-            child: Wrap(
-              spacing: 8,
+      body: raw.isEmpty
+          ? const Center(
+              child: Padding(
+                padding: EdgeInsets.all(28),
+                child: Text(
+                  'اكتب اسم صديق أو كلمة من رسالة،\nأو اسم المستخدم أو الاسم أو البريد الإلكتروني لشخص جديد 🔎',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(color: grey, height: 1.6),
+                ),
+              ),
+            )
+          : ListView(
               children: [
-                ChoiceChip(
-                  label: const Text('اسم المستخدم'),
-                  selected: mode == 'username',
-                  onSelected: (_) => changeMode('username'),
-                ),
-                ChoiceChip(
-                  label: const Text('الاسم'),
-                  selected: mode == 'name',
-                  onSelected: (_) => changeMode('name'),
-                ),
-                ChoiceChip(
-                  label: const Text('البريد الإلكتروني'),
-                  selected: mode == 'email',
-                  onSelected: (_) => changeMode('email'),
-                ),
-                ChoiceChip(
-                  label: const Text('رقم الهاتف'),
-                  selected: mode == 'phone',
-                  onSelected: (_) => changeMode('phone'),
-                ),
+                if (chatHits.isNotEmpty) heading('المحادثات'),
+                for (final c in chatHits)
+                  ListTile(leading: avatarOf(c), title: Text(c.name), onTap: () => open(c)),
+                if (messageHits.isNotEmpty) heading('الرسائل'),
+                for (final h in messageHits)
+                  ListTile(
+                    leading: avatarOf(h.chat),
+                    title: Text(h.chat.name,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(fontWeight: FontWeight.w700)),
+                    subtitle: snippet(h.text, wanted),
+                    trailing: h.at == null
+                        ? null
+                        : Text(
+                            sameDay(h.at!, DateTime.now())
+                                ? formatClock(h.at!)
+                                : dayLabel(h.at!),
+                            style: const TextStyle(fontSize: 11, color: grey)),
+                    onTap: () => open(h.chat, find: raw),
+                  ),
+                if (people.isNotEmpty || peopleNote.isNotEmpty) heading('أشخاص جدد'),
+                if (peopleNote.isNotEmpty)
+                  Padding(
+                    padding: const EdgeInsets.all(16),
+                    child: Text(peopleNote, style: const TextStyle(color: grey)),
+                  ),
+                for (final r in people)
+                  ListTile(
+                    leading: Avatar(
+                        Contact(r.value.isEmpty ? '؟' : r.value, '', '', 0, memberColor(r.key), false,
+                            uid: r.key),
+                        radius: 22),
+                    title: Text(r.value),
+                    subtitle: (bios[r.key] ?? '').isEmpty
+                        ? null
+                        : Text(bios[r.key]!, maxLines: 1, overflow: TextOverflow.ellipsis),
+                    trailing: FilledButton(
+                      onPressed: () => add(r.key, r.value),
+                      child: const Text('إضافة'),
+                    ),
+                  ),
+                if (nothing)
+                  const Padding(
+                    padding: EdgeInsets.all(40),
+                    child: Center(
+                        child: Text('لا توجد نتائج مطابقة 🔎', style: TextStyle(color: grey))),
+                  ),
+                const SizedBox(height: 30),
               ],
             ),
-          ),
-          Expanded(
-            child: results.isEmpty
-                ? Center(
-                    child: Padding(
-                      padding: const EdgeInsets.all(24),
-                      child: Text(message, textAlign: TextAlign.center,
-                          style: const TextStyle(color: grey)),
-                    ),
-                  )
-                : ListView(
-                    children: [
-                      for (final r in results)
-                        ListTile(
-                          leading: Avatar(
-                              Contact(r.value.isEmpty ? '؟' : r.value, '', '', 0, blue, false,
-                                  uid: r.key),
-                              radius: 24),
-                          title: Text(r.value),
-                          subtitle: (bios[r.key] ?? '').isEmpty
-                              ? null
-                              : Text(bios[r.key]!,
-                                  maxLines: 1, overflow: TextOverflow.ellipsis),
-                          trailing: FilledButton(
-                            onPressed: () => add(r.key, r.value),
-                            child: const Text('إضافة'),
-                          ),
-                        ),
-                    ],
-                  ),
-          ),
-        ],
-      ),
     );
   }
 }
@@ -5453,12 +5839,18 @@ class _ClipMakerState extends State<ClipMaker> {
 
 class ChatRoom extends StatefulWidget {
   const ChatRoom(
-      {super.key, required this.contact, required this.uid, this.cleared, this.group = false});
+      {super.key,
+      required this.contact,
+      required this.uid,
+      this.cleared,
+      this.group = false,
+      this.findText});
   final Contact contact;
   // The friend's id, or the group's id when [group] is true.
   final String uid;
   final bool group;
   final Timestamp? cleared;
+  final String? findText;
 
   static String? open;
 
@@ -5538,12 +5930,13 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
   int seconds = 0;
   String? playing;
   late Timestamp? since = widget.cleared;
-  bool searching = false;
+  late bool searching = widget.findText != null;
   final query = TextEditingController();
 
   @override
   void initState() {
     super.initState();
+    if (widget.findText != null) query.text = widget.findText!;
     ChatRoom.open = widget.uid;
     WidgetsBinding.instance.addObserver(this);
     clearNotification();
@@ -8026,7 +8419,7 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
                       decoration:
                           const BoxDecoration(color: lightNavy, shape: BoxShape.circle),
                       child: isGroup
-                          ? GroupAvatar(groupPhoto, radius: 22)
+                          ? GroupAvatar(groupPhoto, radius: 22, color: memberColor(widget.uid))
                           : Active(widget.uid,
                               builder: (context, online, _) =>
                                   dotted(Avatar(c, radius: 22), online)),
