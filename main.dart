@@ -1570,6 +1570,12 @@ Future<Uint8List?> imageThumb(Uint8List bytes) async {
   }
 }
 
+bool isVideoName(String name) {
+  final n = name.toLowerCase();
+  return n.endsWith('.mp4') || n.endsWith('.mov') || n.endsWith('.3gp') ||
+      n.endsWith('.mkv') || n.endsWith('.webm') || n.endsWith('.avi');
+}
+
 bool isPictureName(String name) {
   final n = name.toLowerCase();
   return n.endsWith('.png') || n.endsWith('.jpg') || n.endsWith('.jpeg') ||
@@ -3568,7 +3574,38 @@ class _ChatsPageState extends State<ChatsPage> {
           action: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
-              tileButton('search', 'بحث', openSearch, 38, Colors.white),
+              Tooltip(
+                message: 'بحث',
+                child: Material(
+                  color: const Color(0xFFE6F1FD),
+                  shape: const CircleBorder(side: BorderSide(color: Color(0xFFD3E5F8))),
+                  child: InkWell(
+                    customBorder: const CircleBorder(),
+                    onTap: openSearch,
+                    child: const SizedBox(
+                      width: 44,
+                      height: 44,
+                      child: Icon(Icons.search_rounded, size: 26, color: blue),
+                    ),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 8),
+              GestureDetector(
+                onTap: () => Navigator.push(
+                    context, MaterialPageRoute(builder: (_) => const ProfilePage())),
+                child: ClipOval(
+                  child: SizedBox(
+                    width: 56,
+                    height: 56,
+                    child: Avatar(
+                      Contact(FirebaseAuth.instance.currentUser!.email!.toUpperCase(), '', '', 0,
+                          blue, false, uid: me),
+                      radius: 28,
+                    ),
+                  ),
+                ),
+              ),
               PopupMenuButton<String>(
                 tooltip: 'المزيد',
                 icon: const Icon(Icons.more_vert_rounded, size: 30, color: navy),
@@ -3604,22 +3641,6 @@ class _ChatsPageState extends State<ChatsPage> {
                         title: Text('الإعدادات')),
                   ),
                 ],
-              ),
-              const SizedBox(width: 6),
-              GestureDetector(
-                onTap: () => Navigator.push(
-                    context, MaterialPageRoute(builder: (_) => const ProfilePage())),
-                child: ClipOval(
-                  child: SizedBox(
-                    width: 56,
-                    height: 56,
-                    child: Avatar(
-                      Contact(FirebaseAuth.instance.currentUser!.email!.toUpperCase(), '', '', 0,
-                          blue, false, uid: me),
-                      radius: 28,
-                    ),
-                  ),
-                ),
               ),
             ],
           ),
@@ -6094,15 +6115,31 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
 
   Future<void> sendPhoto(ImageSource source) async {
     try {
-      final picked = await ImagePicker()
-          .pickImage(source: source, maxWidth: 1080, maxHeight: 1080, imageQuality: 60);
-      if (picked == null) return;
-      final bytes = await picked.readAsBytes();
-      if (bytes.length > 700000) return show('الصورة كبيرة جداً 🐘');
-      await deliver('📷 صورة', {'text': '', 'image': Blob(bytes)});
+      final List<XFile> list;
+      if (source == ImageSource.gallery) {
+        list = await ImagePicker()
+            .pickMultiImage(maxWidth: 1080, maxHeight: 1080, imageQuality: 60);
+      } else {
+        final one = await ImagePicker()
+            .pickImage(source: source, maxWidth: 1080, maxHeight: 1080, imageQuality: 60);
+        list = one == null ? [] : [one];
+      }
+      if (list.isEmpty) return;
+      if (list.length > maxBatch) show('تم إرسال أول $maxBatch صور فقط');
+      for (final picked in list.take(maxBatch)) {
+        await sendOnePhoto(picked);
+      }
     } catch (e) {
       show('تعذر استخدام الصورة: $e');
     }
+  }
+
+  static const maxBatch = 10;
+
+  Future<void> sendOnePhoto(XFile picked) async {
+    final bytes = await picked.readAsBytes();
+    if (bytes.length > 700000) return show('إحدى الصور كبيرة جداً 🐘');
+    await deliver('📷 صورة', {'text': '', 'image': Blob(bytes)});
   }
 
   Widget stickerFace(String sticker) {
@@ -6724,32 +6761,81 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
   Future<void> sendVideo(ImageSource source) async {
     if (uploading != null) return show('انتظر حتى ينتهي الإرسال السابق ⏳');
     try {
-      final picked =
-          await ImagePicker().pickVideo(source: source);
-      if (picked == null || !mounted) return;
+      final List<XFile> list;
+      if (source == ImageSource.gallery) {
+        list = await ImagePicker().pickMultipleMedia(
+            maxWidth: 1080, maxHeight: 1080, imageQuality: 60);
+      } else {
+        final one = await ImagePicker().pickVideo(source: source);
+        list = one == null ? [] : [one];
+      }
+      if (list.isEmpty || !mounted) return;
+      final chosen = list.take(maxBatch).toList();
+      if (list.length > maxBatch) show('تم إرسال أول $maxBatch فقط');
       setState(() => uploading = 0);
-      final video = await prepareVideo(context, picked.path, 90);
-      if (video != null) await sendBig('video', 'video.mp4', video.bytes, video.thumb);
+      for (var i = 0; i < chosen.length; i++) {
+        if (!mounted) return;
+        setState(() => batchNote = chosen.length > 1 ? '  (${i + 1} من ${chosen.length})' : '');
+        final picked = chosen[i];
+        if (isPictureName(picked.name) || isPictureName(picked.path)) {
+          await sendOnePhoto(picked);
+          continue;
+        }
+        final video = await prepareVideo(context, picked.path, 90);
+        if (video != null) await sendBig('video', 'video.mp4', video.bytes, video.thumb);
+      }
     } catch (e) {
       show('$e');
     }
-    if (mounted) setState(() => uploading = null);
+    if (mounted) {
+      setState(() {
+        uploading = null;
+        batchNote = '';
+      });
+    }
   }
+
+  String batchNote = '';
 
   Future<void> sendFile() async {
     if (uploading != null) return show('انتظر حتى ينتهي الإرسال السابق ⏳');
     try {
-      final picked = await openFile();
-      if (picked == null || !mounted) return;
-      if (await picked.length() > maxFile) return show('الحد الأقصى لحجم الملف 10 ميجابايت 🐘');
+      final list = await openFiles();
+      if (list.isEmpty || !mounted) return;
+      final chosen = list.take(maxBatch).toList();
+      if (list.length > maxBatch) show('تم إرسال أول $maxBatch ملفات فقط');
       setState(() => uploading = 0);
-      final name = picked.name.isEmpty ? 'file' : picked.name;
-      final bytes = await picked.readAsBytes();
-      await sendBig('file', name, bytes, isPictureName(name) ? await imageThumb(bytes) : null);
+      for (var i = 0; i < chosen.length; i++) {
+        if (!mounted) return;
+        setState(() => batchNote = chosen.length > 1 ? '  (${i + 1} من ${chosen.length})' : '');
+        final picked = chosen[i];
+        final name = picked.name.isEmpty ? 'file' : picked.name;
+        if (await picked.length() > maxFile) {
+          show('تم تجاوز الحد الأقصى (10 ميجابايت): $name');
+          continue;
+        }
+        final bytes = await picked.readAsBytes();
+        Uint8List? preview;
+        if (isPictureName(name)) {
+          preview = await imageThumb(bytes);
+        } else if (isVideoName(name) && picked.path.isNotEmpty) {
+          try {
+            final info = await native
+                .invokeMapMethod<String, dynamic>('info', {'path': picked.path, 'at': 0});
+            preview = info?['thumb'] as Uint8List?;
+          } catch (_) {}
+        }
+        await sendBig('file', name, bytes, preview);
+      }
     } catch (e) {
       show('تعذر استخدام الملف: $e');
     }
-    if (mounted) setState(() => uploading = null);
+    if (mounted) {
+      setState(() {
+        uploading = null;
+        batchNote = '';
+      });
+    }
   }
 
   // Pick an animated GIF from the phone and keep the original bytes intact.
@@ -6855,7 +6941,10 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
           alignment: Alignment.center,
           children: [
             Image.memory(thumb.bytes, width: 240, gaplessPlayback: true),
-            if (busy) const CircularProgressIndicator(color: Colors.white),
+            if (busy)
+              const CircularProgressIndicator(color: Colors.white)
+            else if (isVideoName('${m['name']}'))
+              const Icon(Icons.play_circle_fill, size: 56, color: Colors.white),
           ],
         ),
       );
@@ -8103,7 +8192,7 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
                 padding: const EdgeInsets.symmetric(horizontal: 16),
                 child: Column(
                   children: [
-                    Text(uploading == 0 ? 'جارٍ التحضير... 🎬' : 'جارٍ الرفع ${(uploading! * 100).round()}%'),
+                    Text((uploading == 0 ? 'جارٍ التحضير... 🎬' : 'جارٍ الرفع ${(uploading! * 100).round()}%') + batchNote),
                     LinearProgressIndicator(value: uploading == 0 ? null : uploading),
                   ],
                 ),
