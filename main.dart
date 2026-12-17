@@ -3495,6 +3495,7 @@ class _ChatsPageState extends State<ChatsPage> {
   bool showFilters = false;
   int refreshTick = 0;
   bool selectMode = false;
+  final unreadCount = ValueNotifier<int>(0);
   final selected = <String>{};
   final rowData = <String, Map<String, dynamic>>{};
 
@@ -3512,6 +3513,7 @@ class _ChatsPageState extends State<ChatsPage> {
 
   @override
   void dispose() {
+    unreadCount.dispose();
     _statusFeeds.clear();
     super.dispose();
   }
@@ -3804,6 +3806,7 @@ class _ChatsPageState extends State<ChatsPage> {
 
   void toggle(String key) => setState(() {
         if (!selected.remove(key)) selected.add(key);
+        if (selected.isEmpty) selectMode = false;
       });
 
   Future<void> bulk(Map<String, Object?> Function(String key) fields, String done) async {
@@ -3874,14 +3877,41 @@ class _ChatsPageState extends State<ChatsPage> {
     return GestureDetector(
       behavior: HitTestBehavior.opaque,
       onTap: () => toggle(key),
-      child: Row(
+      child: Stack(
         children: [
-          Padding(
-            padding: const EdgeInsetsDirectional.only(start: 12),
-            child: Icon(on ? Icons.check_circle : Icons.radio_button_unchecked,
-                color: on ? blue : const Color(0xFFB8C5D2)),
-          ),
-          Expanded(child: IgnorePointer(child: child)),
+          IgnorePointer(child: child),
+          if (on)
+            Positioned.fill(
+              child: IgnorePointer(child: Container(color: const Color(0x1F2196F3))),
+            ),
+          if (on)
+            Positioned.fill(
+              child: IgnorePointer(
+                child: Padding(
+                  padding: const EdgeInsetsDirectional.only(start: 14),
+                  child: Align(
+                    alignment: AlignmentDirectional.centerStart,
+                    child: SizedBox(
+                      width: 50,
+                      height: 50,
+                      child: Align(
+                        alignment: AlignmentDirectional.bottomEnd,
+                        child: Container(
+                          width: 22,
+                          height: 22,
+                          decoration: BoxDecoration(
+                            color: blue,
+                            shape: BoxShape.circle,
+                            border: Border.all(color: Colors.white, width: 2),
+                          ),
+                          child: const Icon(Icons.check_rounded, size: 14, color: Colors.white),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
         ],
       ),
     );
@@ -4106,55 +4136,77 @@ class _ChatsPageState extends State<ChatsPage> {
         ),
       );
 
+  Widget pill(String key, Widget Function(bool on) label, {bool round = false}) {
+    final on = filter == key;
+    return Padding(
+      padding: const EdgeInsetsDirectional.only(end: 8),
+      child: GestureDetector(
+        onTap: () => setState(() => filter = key),
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 150),
+          height: 34,
+          width: round ? 34 : null,
+          padding: round ? EdgeInsets.zero : const EdgeInsets.symmetric(horizontal: 14),
+          alignment: Alignment.center,
+          decoration: BoxDecoration(
+            color: on ? blue : Colors.white,
+            borderRadius: BorderRadius.circular(17),
+            border: Border.all(color: on ? blue : const Color(0xFFE8EFF6)),
+          ),
+          child: label(on),
+        ),
+      ),
+    );
+  }
+
   Widget filterBar() {
-    const items = [
-      ('all', 'الكل'),
-      ('unread', 'غير المقروءة'),
-      ('favorites', ''),
-      ('groups', 'المجموعات'),
-    ];
+    Widget text(String t, bool on) => Text(t,
+        style: TextStyle(
+            fontSize: 13,
+            fontWeight: on ? FontWeight.w800 : FontWeight.w600,
+            color: on ? Colors.white : grey));
     return SizedBox(
       height: 46,
       child: ListView(
         scrollDirection: Axis.horizontal,
-        padding: const EdgeInsets.fromLTRB(14, 4, 14, 6),
+        padding: const EdgeInsets.fromLTRB(14, 2, 14, 10),
         children: [
-          Padding(
-            padding: const EdgeInsetsDirectional.only(end: 8),
-            child: Material(
-              color: Colors.white,
-              shape: const CircleBorder(side: BorderSide(color: Color(0xFFDDEAF7))),
-              child: InkWell(
-                customBorder: const CircleBorder(),
-                onTap: () => setState(() => selectMode = true),
-                child: const SizedBox(
-                  width: 36,
-                  height: 36,
-                  child: Icon(Icons.more_horiz_rounded, size: 22, color: grey),
-                ),
+          pill('all', (on) => text('الكل', on)),
+          pill(
+            'unread',
+            (on) => ValueListenableBuilder<int>(
+              valueListenable: unreadCount,
+              builder: (context, n, _) => Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  text('غير المقروءة', on),
+                  if (n > 0) ...[
+                    const SizedBox(width: 6),
+                    Container(
+                      constraints: const BoxConstraints(minWidth: 18, minHeight: 18),
+                      padding: const EdgeInsets.symmetric(horizontal: 5),
+                      alignment: Alignment.center,
+                      decoration: BoxDecoration(
+                        color: on ? Colors.white : blue,
+                        borderRadius: BorderRadius.circular(9),
+                      ),
+                      child: Text(n > 99 ? '99+' : '$n',
+                          style: TextStyle(
+                              fontSize: 10,
+                              height: 1.1,
+                              fontWeight: FontWeight.w800,
+                              color: on ? blue : Colors.white)),
+                    ),
+                  ],
+                ],
               ),
             ),
           ),
-          for (final (key, label) in items)
-            Padding(
-              padding: const EdgeInsetsDirectional.only(end: 8),
-              child: ChoiceChip(
-                label: key == 'favorites'
-                    ? Icon(Icons.star_rounded,
-                        size: 19, color: filter == key ? const Color(0xFFF5B301) : grey)
-                    : Text(label),
-                selected: filter == key,
-                showCheckmark: false,
-                selectedColor: const Color(0xFFDCEBFB),
-                backgroundColor: Colors.white,
-                side: BorderSide(color: filter == key ? blue : const Color(0xFFDDEAF7)),
-                labelStyle: TextStyle(
-                    fontSize: 13,
-                    fontWeight: filter == key ? FontWeight.w800 : FontWeight.w600,
-                    color: filter == key ? blue : grey),
-                onSelected: (_) => setState(() => filter = key),
-              ),
-            ),
+          pill('favorites',
+              (on) => Icon(Icons.star_rounded,
+                  size: 20, color: on ? Colors.white : const Color(0xFFF5B301)),
+              round: true),
+          pill('groups', (on) => text('المجموعات', on)),
         ],
       ),
     );
@@ -4183,6 +4235,25 @@ class _ChatsPageState extends State<ChatsPage> {
             for (final d in seenSnap.data?.docs ?? <QueryDocumentSnapshot<Map<String, dynamic>>>[])
               d.id: d.data()
           };
+          var unreadChats = 0;
+          for (final d in docs) {
+            final x = d.data();
+            if (x['status'] == 'friend' &&
+                x['archived'] != true &&
+                (((x['unread'] as num?) ?? 0) > 0 || x['markedUnread'] == true)) {
+              unreadChats++;
+            }
+          }
+          for (final g in groupSnap.data?.docs ?? <QueryDocumentSnapshot<Map<String, dynamic>>>[]) {
+            final mine = seen[g.id];
+            if (mine?['archived'] != true &&
+                (groupFresh(g.data(), mine) || mine?['markedUnread'] == true)) {
+              unreadChats++;
+            }
+          }
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (mounted && unreadCount.value != unreadChats) unreadCount.value = unreadChats;
+          });
           final rows = <(bool, int, Widget)>[];
           for (final d in docs) {
             final x = d.data();
@@ -4320,7 +4391,10 @@ class _ChatsPageState extends State<ChatsPage> {
           children: [
             if (lastAt != null)
               Text(formatClock(lastAt.toDate()),
-                  style: const TextStyle(fontSize: 11, color: grey)),
+                  style: TextStyle(
+                      fontSize: 11,
+                      color: fresh && !muted ? blue : grey,
+                      fontWeight: fresh ? FontWeight.w700 : FontWeight.normal)),
             if (real || marked || muted || pinned || fav)
               Padding(
                 padding: const EdgeInsets.only(top: 4),
@@ -4337,7 +4411,7 @@ class _ChatsPageState extends State<ChatsPage> {
                         muted: muted,
                       )
                     else if (marked)
-                      const CircleAvatar(radius: 6, backgroundColor: blue),
+                      unreadBadge(null, muted: muted),
                   ],
                 ),
               ),
@@ -4446,7 +4520,11 @@ class _ChatsPageState extends State<ChatsPage> {
           mainAxisSize: MainAxisSize.min,
           children: [
             if (lastAt != null)
-              Text(formatClock(lastAt), style: const TextStyle(fontSize: 11, color: grey)),
+              Text(formatClock(lastAt),
+                  style: TextStyle(
+                      fontSize: 11,
+                      color: (unread > 0 || marked) && !muted ? blue : grey,
+                      fontWeight: (unread > 0 || marked) ? FontWeight.w700 : FontWeight.normal)),
             if (unread > 0 || marked || pinned || muted || fav)
               Padding(
                 padding: const EdgeInsets.only(top: 4),
@@ -4457,16 +4535,9 @@ class _ChatsPageState extends State<ChatsPage> {
                     if ((pinned || fav || muted) && (unread > 0 || marked))
                       const SizedBox(width: 5),
                     if (unread > 0)
-                      CircleAvatar(
-                        radius: 11,
-                        backgroundColor: blue,
-                        child: Text(
-                          '$unread',
-                          style: const TextStyle(fontSize: 11, color: Colors.white),
-                        ),
-                      )
+                      unreadBadge(unread, muted: muted)
                     else if (marked)
-                      const CircleAvatar(radius: 6, backgroundColor: blue),
+                      unreadBadge(null, muted: muted),
                   ],
                 ),
               ),
@@ -4676,6 +4747,10 @@ class NewChatPage extends StatefulWidget {
 class _NewChatPageState extends State<NewChatPage> {
   final me = FirebaseAuth.instance.currentUser!.uid;
   final filter = TextEditingController();
+  late final friendsStream =
+      db.collection('users').doc(me).collection('friends').snapshots();
+  late final groupsStream =
+      db.collection('groups').where('members', arrayContains: me).snapshots();
 
   @override
   void dispose() {
@@ -4683,96 +4758,285 @@ class _NewChatPageState extends State<NewChatPage> {
     super.dispose();
   }
 
-  Widget action(IconData icon, String title, VoidCallback onTap) => ListTile(
-        leading: CircleAvatar(
-          radius: 22,
-          backgroundColor: blue,
-          child: Icon(icon, color: Colors.white),
-        ),
-        title: Text(title, style: const TextStyle(fontWeight: FontWeight.w700)),
-        onTap: onTap,
+  BoxDecoration get card => BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(color: const Color(0xFFE5EDF5)),
       );
+
+  Widget action(IconData icon, String title, String hint, VoidCallback onTap) => InkWell(
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+          child: Row(
+            children: [
+              Container(
+                width: 46,
+                height: 46,
+                decoration: BoxDecoration(
+                  color: const Color(0xFFE3F0FD),
+                  borderRadius: BorderRadius.circular(15),
+                ),
+                child: Icon(icon, color: blue, size: 26),
+              ),
+              const SizedBox(width: 14),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(title,
+                        style: const TextStyle(
+                            fontSize: 16, fontWeight: FontWeight.w700, color: navy)),
+                    const SizedBox(height: 2),
+                    Text(hint, style: const TextStyle(fontSize: 12, color: grey)),
+                  ],
+                ),
+              ),
+              const Icon(Icons.chevron_left_rounded, color: Color(0xFFB8C5D2)),
+            ],
+          ),
+        ),
+      );
+
+  Widget section(String title, int count, List<Widget> rows) => Padding(
+        padding: const EdgeInsets.fromLTRB(14, 6, 14, 8),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(6, 10, 6, 8),
+              child: Text('$title ($count)',
+                  style: const TextStyle(color: grey, fontWeight: FontWeight.w800, fontSize: 13)),
+            ),
+            Container(
+              decoration: card,
+              clipBehavior: Clip.antiAlias,
+              child: Column(
+                children: [
+                  for (var i = 0; i < rows.length; i++) ...[
+                    if (i > 0) const Divider(height: 1, indent: 72, color: Color(0xFFEDF2F7)),
+                    rows[i],
+                  ],
+                ],
+              ),
+            ),
+          ],
+        ),
+      );
+
+  Future<void> openFriend(QueryDocumentSnapshot<Map<String, dynamic>> d) async {
+    final data = d.data();
+    if (data['hiddenAt'] != null) {
+      unawaited(d.reference
+          .update({'hiddenAt': FieldValue.delete()}).catchError((Object _) {}));
+    }
+    if (!mounted) return;
+    Navigator.pushReplacement(
+      context,
+      MaterialPageRoute(
+        builder: (_) => ChatRoom(
+          contact: Contact('${data['name']}', '', '', 0, memberColor(d.id), false, uid: d.id),
+          uid: d.id,
+          cleared: data.containsKey('cleared')
+              ? (data['cleared'] as Timestamp?) ?? Timestamp.now()
+              : null,
+        ),
+      ),
+    );
+  }
+
+  Future<void> openGroup(String gid, String name) async {
+    final seenRef = db.collection('users').doc(me).collection('seen').doc(gid);
+    Timestamp? cut;
+    try {
+      cut = (await seenRef.get()).data()?['cleared'] as Timestamp?;
+      await seenRef.set({'hiddenAt': FieldValue.delete()}, SetOptions(merge: true));
+    } catch (_) {}
+    if (!mounted) return;
+    Navigator.pushReplacement(
+      context,
+      MaterialPageRoute(
+        builder: (_) => ChatRoom(
+          contact: Contact(name, '', '', 0, blue, false),
+          uid: gid,
+          group: true,
+          cleared: cut,
+        ),
+      ),
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
+    final typed = searchKey(filter.text);
     return Scaffold(
-      appBar: AppBar(title: const Text('محادثة جديدة')),
-      body: StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
-        stream: db.collection('users').doc(me).collection('friends').snapshots(),
-        builder: (context, snap) {
-          final typed = filter.text.trim();
-          final list = [
-            for (final d in snap.data?.docs ?? <QueryDocumentSnapshot<Map<String, dynamic>>>[])
-              if (d.data()['status'] == 'friend' && '${d.data()['name']}'.contains(typed)) d
-          ]..sort((a, b) => '${a.data()['name']}'.compareTo('${b.data()['name']}'));
-          return ListView(
-            children: [
-              Padding(
-                padding: const EdgeInsets.fromLTRB(14, 10, 14, 6),
-                child: TextField(
-                  controller: filter,
-                  onChanged: (_) => setState(() {}),
-                  decoration: InputDecoration(
-                    hintText: 'ابحث في أصدقائك',
-                    prefixIcon: const Icon(Icons.search_rounded),
-                    border: OutlineInputBorder(borderRadius: BorderRadius.circular(16)),
-                    isDense: true,
-                  ),
-                ),
+      backgroundColor: paper,
+      body: Column(
+        children: [
+          Container(
+            decoration: const BoxDecoration(
+              gradient: LinearGradient(
+                colors: [Color(0xFFEAF4FF), Color(0xFFF8FBFF)],
+                begin: Alignment.topCenter,
+                end: Alignment.bottomCenter,
               ),
-              if (typed.isEmpty) ...[
-                action(Icons.group_add_rounded, 'مجموعة جديدة', () {
-                  Navigator.pushReplacement(
-                      context, MaterialPageRoute(builder: (_) => const NewGroupPage()));
-                }),
-                action(Icons.person_add_alt_1_rounded, 'إضافة صديق جديد', () {
-                  Navigator.pushReplacement(
-                      context, MaterialPageRoute(builder: (_) => const SearchPage()));
-                }),
-                const Padding(
-                  padding: EdgeInsets.fromLTRB(16, 14, 16, 4),
-                  child: Text('أصدقاؤك',
-                      style: TextStyle(color: grey, fontWeight: FontWeight.w700)),
+              border: Border(bottom: BorderSide(color: Color(0xFFE2EAF3))),
+              borderRadius: BorderRadius.vertical(bottom: Radius.circular(18)),
+            ),
+            padding: EdgeInsets.fromLTRB(6, MediaQuery.of(context).padding.top + 6, 14, 12),
+            child: Row(
+              children: [
+                IconButton(
+                  tooltip: 'رجوع',
+                  onPressed: () => Navigator.pop(context),
+                  icon: const Icon(Icons.arrow_back, color: navy),
                 ),
+                const Text('محادثة جديدة',
+                    style: TextStyle(fontSize: 20, fontWeight: FontWeight.w800, color: navy)),
               ],
-              if (snap.hasData && list.isEmpty)
-                const Padding(
-                  padding: EdgeInsets.all(28),
-                  child: Center(
-                      child: Text('لا يوجد أصدقاء بعد. أضف صديقاً لتبدأ المحادثة.',
-                          textAlign: TextAlign.center, style: TextStyle(color: grey))),
-                ),
-              for (final d in list)
-                ListTile(
-                  leading: Avatar(
-                      Contact('${d.data()['name']}', '', '', 0, memberColor(d.id), false,
-                          uid: d.id),
-                      radius: 22),
-                  title: Text('${d.data()['name']}'),
-                  onTap: () {
-                    if (d.data()['hiddenAt'] != null) {
-                      unawaited(d.reference
-                          .update({'hiddenAt': FieldValue.delete()})
-                          .catchError((Object _) {}));
-                    }
-                    Navigator.pushReplacement(
-                    context,
-                    MaterialPageRoute(
-                      builder: (_) => ChatRoom(
-                        contact: Contact('${d.data()['name']}', '', '', 0,
-                            memberColor(d.id), false, uid: d.id),
-                        uid: d.id,
-                        cleared: d.data().containsKey('cleared')
-                            ? (d.data()['cleared'] as Timestamp?) ?? Timestamp.now()
-                            : null,
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(14, 12, 14, 4),
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 14),
+              decoration: BoxDecoration(
+                color: Colors.white,
+                borderRadius: BorderRadius.circular(18),
+                border: Border.all(color: const Color(0xFFDDEAF7)),
+              ),
+              child: Row(
+                children: [
+                  const Icon(Icons.search_rounded, color: blue),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: TextField(
+                      controller: filter,
+                      onChanged: (_) => setState(() {}),
+                      decoration: const InputDecoration(
+                        hintText: 'ابحث في أصدقائك ومجموعاتك',
+                        hintStyle: TextStyle(color: grey, fontSize: 14),
+                        border: InputBorder.none,
                       ),
                     ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          Expanded(
+            child: StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
+              stream: friendsStream,
+              builder: (context, friendSnap) => StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
+                stream: groupsStream,
+                builder: (context, groupSnap) {
+                  final friends = [
+                    for (final d in friendSnap.data?.docs ??
+                        <QueryDocumentSnapshot<Map<String, dynamic>>>[])
+                      if (d.data()['status'] == 'friend' &&
+                          searchKey('${d.data()['name']}').contains(typed))
+                        d
+                  ]..sort((a, b) => '${a.data()['name']}'.compareTo('${b.data()['name']}'));
+                  final groups = [
+                    for (final g in groupSnap.data?.docs ??
+                        <QueryDocumentSnapshot<Map<String, dynamic>>>[])
+                      if (searchKey('${g.data()['name']}').contains(typed)) g
+                  ]..sort((a, b) => '${a.data()['name']}'.compareTo('${b.data()['name']}'));
+                  return ListView(
+                    padding: const EdgeInsets.only(bottom: 30),
+                    children: [
+                      if (typed.isEmpty)
+                        Padding(
+                          padding: const EdgeInsets.fromLTRB(14, 10, 14, 0),
+                          child: Container(
+                            decoration: card,
+                            clipBehavior: Clip.antiAlias,
+                            child: Column(
+                              children: [
+                                action(Icons.group_add_rounded, 'مجموعة جديدة',
+                                    'ضمّ أصدقائك في دردشة واحدة', () {
+                                  Navigator.pushReplacement(context,
+                                      MaterialPageRoute(builder: (_) => const NewGroupPage()));
+                                }),
+                                const Divider(height: 1, indent: 74, color: Color(0xFFEDF2F7)),
+                                action(Icons.person_add_alt_1_rounded, 'إضافة صديق جديد',
+                                    'ابحث بالاسم أو اسم المستخدم', () {
+                                  Navigator.pushReplacement(context,
+                                      MaterialPageRoute(builder: (_) => const SearchPage()));
+                                }),
+                              ],
+                            ),
+                          ),
+                        ),
+                      if (groups.isNotEmpty)
+                        section('مجموعاتك', groups.length, [
+                          for (final g in groups)
+                            ListTile(
+                              contentPadding: const EdgeInsets.symmetric(horizontal: 14),
+                              leading: GroupAvatar(g.data()['photo'] as Blob?,
+                                  radius: 23, color: memberColor(g.id)),
+                              title: Text('${g.data()['name']}',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(
+                                      fontWeight: FontWeight.w700, color: navy)),
+                              subtitle: Text(
+                                  '${((g.data()['members'] as List?) ?? const []).length} أعضاء',
+                                  style: const TextStyle(fontSize: 12, color: grey)),
+                              onTap: () => openGroup(g.id, '${g.data()['name']}'),
+                            ),
+                        ]),
+                      if (friends.isNotEmpty)
+                        section('أصدقاؤك', friends.length, [
+                          for (final d in friends)
+                            ListTile(
+                              contentPadding: const EdgeInsets.symmetric(horizontal: 14),
+                              leading: Avatar(
+                                  Contact('${d.data()['name']}', '', '', 0, memberColor(d.id),
+                                      false,
+                                      uid: d.id),
+                                  radius: 23),
+                              title: Text('${d.data()['name']}',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(
+                                      fontWeight: FontWeight.w700, color: navy)),
+                              subtitle: Active(
+                                d.id,
+                                builder: (context, online, seen) => Text(
+                                  online
+                                      ? 'نشط الآن'
+                                      : (seen == null ? ' ' : activitySince(seen)),
+                                  style: TextStyle(
+                                      fontSize: 12,
+                                      color: online ? const Color(0xFF2EAD69) : grey),
+                                ),
+                              ),
+                              onTap: () => openFriend(d),
+                            ),
+                        ]),
+                      if ((friendSnap.hasData && groupSnap.hasData) &&
+                          friends.isEmpty &&
+                          groups.isEmpty)
+                        Padding(
+                          padding: const EdgeInsets.all(34),
+                          child: Center(
+                            child: Text(
+                              typed.isEmpty
+                                  ? 'لا يوجد أصدقاء بعد. أضف صديقاً لتبدأ المحادثة.'
+                                  : 'لا توجد نتائج مطابقة 🔎',
+                              textAlign: TextAlign.center,
+                              style: const TextStyle(color: grey),
+                            ),
+                          ),
+                        ),
+                    ],
                   );
-                  },
-                ),
-            ],
-          );
-        },
+                },
+              ),
+            ),
+          ),
+        ],
       ),
     );
   }
@@ -4937,6 +5201,22 @@ class GroupAvatar extends StatelessWidget {
       );
 }
 
+// New messages show a number; a chat marked as unread shows the same circle, empty.
+Widget unreadBadge(int? n, {bool muted = false}) => Container(
+      constraints: const BoxConstraints(minWidth: 22, minHeight: 22),
+      padding: const EdgeInsets.symmetric(horizontal: 6),
+      alignment: Alignment.center,
+      decoration: BoxDecoration(
+        color: muted ? grey : blue,
+        borderRadius: BorderRadius.circular(11),
+      ),
+      child: n == null
+          ? null
+          : Text(n > 99 ? '99+' : '$n',
+              style: const TextStyle(
+                  fontSize: 11, height: 1.1, fontWeight: FontWeight.w700, color: Colors.white)),
+    );
+
 // How many messages came after the last time I had the group open.
 class GroupCount extends StatefulWidget {
   const GroupCount(
@@ -4989,12 +5269,7 @@ class _GroupCountState extends State<GroupCount> {
         future: count,
         builder: (context, snap) {
           final n = snap.data ?? 1;
-          return CircleAvatar(
-            radius: 11,
-            backgroundColor: widget.muted ? grey : blue,
-            child: Text(n > 99 ? '99+' : '$n',
-                style: const TextStyle(fontSize: 10, color: Colors.white)),
-          );
+          return unreadBadge(n, muted: widget.muted);
         },
       );
 }
