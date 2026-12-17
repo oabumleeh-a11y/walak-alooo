@@ -444,7 +444,7 @@ if [ -f icon_front.png ]; then
   cp icon_front.png $RES/drawable-nodpi/ic_front.png
   mkdir -p $RES/mipmap-anydpi-v26
   echo '<resources><color name="ic_back">#0015BE</color></resources>' > $RES/values/ic_back.xml
-  echo '<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android"><background android:drawable="@color/ic_back"/><foreground android:drawable="@drawable/ic_front"/></adaptive-icon>' > $RES/mipmap-anydpi-v26/ic_launcher.xml
+  echo '<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android"><background android:drawable="@android:color/transparent"/><foreground android:drawable="@drawable/ic_front"/></adaptive-icon>' > $RES/mipmap-anydpi-v26/ic_launcher.xml
 fi
 # The small white icon in the status bar.
 if [ -f ic_notify.png ]; then
