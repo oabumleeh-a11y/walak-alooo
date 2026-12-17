@@ -4955,13 +4955,13 @@ class _NewChatPageState extends State<NewChatPage> {
                               children: [
                                 action(Icons.group_add_rounded, 'مجموعة جديدة',
                                     'ضمّ أصدقائك في دردشة واحدة', () {
-                                  Navigator.pushReplacement(context,
+                                  Navigator.push(context,
                                       MaterialPageRoute(builder: (_) => const NewGroupPage()));
                                 }),
                                 const Divider(height: 1, indent: 74, color: Color(0xFFEDF2F7)),
                                 action(Icons.person_add_alt_1_rounded, 'إضافة صديق جديد',
                                     'ابحث بالاسم أو اسم المستخدم', () {
-                                  Navigator.pushReplacement(context,
+                                  Navigator.push(context,
                                       MaterialPageRoute(builder: (_) => const SearchPage()));
                                 }),
                               ],
@@ -5087,7 +5087,9 @@ class _NewGroupPageState extends State<NewGroupPage> {
         });
       }
       if (!mounted) return;
-      navigator.pushReplacement(MaterialPageRoute(
+      // Back from the new group goes straight to the chats list.
+      navigator.popUntil((route) => route.isFirst);
+      navigator.push(MaterialPageRoute(
         builder: (_) => ChatRoom(
             contact: Contact(title, '', '', 0, blue, false), uid: ref.id, group: true),
       ));
