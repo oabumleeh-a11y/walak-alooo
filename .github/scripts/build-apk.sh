@@ -432,7 +432,7 @@ KOTLIN
 sed -i 's#</application>#<receiver android:name=".Notify" android:exported="true" android:permission="com.google.android.c2dm.permission.SEND"><intent-filter><action android:name="com.google.android.c2dm.intent.RECEIVE"/></intent-filter></receiver></application>#' app/android/app/src/main/AndroidManifest.xml
 if [ -f icon.png ]; then
   for d in app/android/app/src/main/res/mipmap-*; do
-    cp icon.png "$d/ic_launcher.png"
+    if [ -f icon_round.png ]; then cp icon_round.png "$d/ic_launcher.png"; else cp icon.png "$d/ic_launcher.png"; fi
   done
 fi
 RES=app/android/app/src/main/res
