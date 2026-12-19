@@ -76,6 +76,13 @@ class MainActivity : FlutterActivity() {
                         "save" -> result.success(save(
                             call.argument<String>("path")!!, call.argument<String>("name")!!,
                             call.argument<Boolean>("open") == true))
+                        "shareText" -> {
+                            val send = Intent(Intent.ACTION_SEND)
+                            send.type = "text/plain"
+                            send.putExtra(Intent.EXTRA_TEXT, call.argument<String>("text") ?: "")
+                            startActivity(Intent.createChooser(send, null))
+                            result.success(null)
+                        }
                         "clearNotification" -> {
                             val sender = call.argument<String>("sender") ?: ""
                             getSystemService(android.app.NotificationManager::class.java)
