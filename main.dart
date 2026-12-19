@@ -7117,7 +7117,7 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
         if (one)
           IconButton(
             tooltip: 'رد',
-            icon: const Icon(Icons.reply),
+            icon: Transform.flip(flipX: true, child: const Icon(Icons.reply)),
             onPressed: () {
               final target = m;
               clearPick();
@@ -7147,7 +7147,7 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
         ),
         IconButton(
           tooltip: 'إعادة توجيه',
-          icon: const Icon(Icons.forward),
+          icon: const Icon(Icons.reply_all),
           onPressed: forwardPicked,
         ),
         if (one && m != null)
@@ -7215,11 +7215,9 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
       final got = m['got'] == true || read;
       final readAt = stampWhen(m['readAt']);
       final gotAt = stampWhen(m['gotAt'] ?? m['readAt']);
-      rows.add(row(Icons.done_all, 'تمت المشاهدة',
-          read ? (readAt.isEmpty ? 'نعم' : readAt) : 'لم تُشاهد بعد',
+      rows.add(row(Icons.done_all, 'تمت المشاهدة', read && readAt.isNotEmpty ? readAt : '—',
           color: read ? blue : grey));
-      rows.add(row(Icons.done_all, 'تم التسليم',
-          got ? (gotAt.isEmpty ? 'نعم' : gotAt) : 'لم تُسلَّم بعد'));
+      rows.add(row(Icons.done_all, 'تم التسليم', got && gotAt.isNotEmpty ? gotAt : '—'));
     }
     if (mine && isGroup) {
       final ids = List<String>.from((m['seenBy'] as List?) ?? const []);
