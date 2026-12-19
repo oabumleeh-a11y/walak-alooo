@@ -43,7 +43,9 @@ Future<void> deliveredFrom(String me, String other) async {
       .get();
   final batch = db.batch();
   for (final m in snap.docs) {
-    if (m.data()['deleted'] != true) batch.update(m.reference, {'got': true});
+    if (m.data()['deleted'] != true) {
+      batch.update(m.reference, {'got': true, 'gotAt': FieldValue.serverTimestamp()});
+    }
   }
   await batch.commit();
 }
@@ -3245,6 +3247,177 @@ void choose(BuildContext context, List<(String, String, VoidCallback)> items) {
 
 void soon(BuildContext context, String what) {
   ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('$what قريباً 🚧')));
+}
+
+// Sends a copy of a message into another chat or group (forwarding).
+Future<void> forwardTo(String target, bool group, String summary,
+    Map<String, dynamic> content, String myName) async {
+  final me = FirebaseAuth.instance.currentUser!.uid;
+  final now = FieldValue.serverTimestamp();
+  final ids = [me, target]..sort();
+  final messageRef = group
+      ? db.collection('groups').doc(target).collection('messages').doc()
+      : db.collection('chats').doc(ids.join('_')).collection('messages').doc();
+  final last = {
+    'last': summary,
+    'lastFrom': me,
+    'lastAt': now,
+    if (group) 'lastName': myName,
+  };
+  final batch = db.batch();
+  batch.set(messageRef, {
+    ...content,
+    'from': me,
+    'at': now,
+    'forwarded': true,
+    if (!group) 'got': false,
+  });
+  if (group) {
+    batch.update(db.collection('groups').doc(target), last);
+  } else {
+    batch.update(friendDoc(me, target), last);
+    batch.update(friendDoc(target, me), {...last, 'unread': FieldValue.increment(1)});
+  }
+  await batch.commit();
+  unawaited(server(group ? 'notifyGroup' : 'notify', {'to': target, 'messageId': messageRef.id}));
+}
+
+// Chooses friends and groups to forward messages to.
+class ForwardPicker extends StatefulWidget {
+  const ForwardPicker({super.key, required this.me});
+  final String me;
+
+  @override
+  State<ForwardPicker> createState() => _ForwardPickerState();
+}
+
+class _ForwardPickerState extends State<ForwardPicker> {
+  final search = TextEditingController();
+  final chosen = <String>{};
+  List<(String, bool, String)> all = [];
+  bool ready = false;
+
+  @override
+  void initState() {
+    super.initState();
+    load();
+  }
+
+  @override
+  void dispose() {
+    search.dispose();
+    super.dispose();
+  }
+
+  Future<void> load() async {
+    final list = <(String, bool, String)>[];
+    try {
+      final groups =
+          await db.collection('groups').where('members', arrayContains: widget.me).get();
+      for (final g in groups.docs) {
+        list.add((g.id, true, '${g.data()['name'] ?? 'مجموعة'}'));
+      }
+      final friends = await db.collection('users').doc(widget.me).collection('friends').get();
+      for (final f in friends.docs) {
+        if (f.data()['status'] == 'friend') list.add((f.id, false, '${f.data()['name'] ?? ''}'));
+      }
+    } catch (error) {
+      debugPrint('Could not load forward targets: $error');
+    }
+    if (mounted) {
+      setState(() {
+        all = list;
+        ready = true;
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final typed = searchKey(search.text);
+    final shown = [
+      for (final t in all)
+        if (typed.isEmpty || searchKey(t.$3).contains(typed)) t
+    ];
+    return SizedBox(
+      height: MediaQuery.of(context).size.height * 0.78,
+      child: Column(
+        children: [
+          const Padding(
+            padding: EdgeInsets.fromLTRB(16, 16, 16, 8),
+            child: Align(
+              alignment: AlignmentDirectional.centerStart,
+              child: Text('إعادة توجيه إلى',
+                  style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800, color: navy)),
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 14),
+            child: TextField(
+              controller: search,
+              onChanged: (_) => setState(() {}),
+              decoration: InputDecoration(
+                hintText: 'بحث',
+                prefixIcon: const Icon(Icons.search),
+                filled: true,
+                fillColor: bg,
+                contentPadding: const EdgeInsets.symmetric(vertical: 10),
+                border: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(24), borderSide: BorderSide.none),
+              ),
+            ),
+          ),
+          Expanded(
+            child: !ready
+                ? const Center(child: CircularProgressIndicator())
+                : ListView(
+                    children: [
+                      for (final t in shown)
+                        CheckboxListTile(
+                          value: chosen.contains(t.$1),
+                          onChanged: (on) => setState(() {
+                            if (on == true) {
+                              chosen.add(t.$1);
+                            } else {
+                              chosen.remove(t.$1);
+                            }
+                          }),
+                          secondary: CircleAvatar(
+                            backgroundColor: memberColor(t.$1),
+                            child: t.$2
+                                ? const Icon(Icons.group, color: Colors.white)
+                                : Text(t.$3.isEmpty ? '؟' : t.$3.characters.first,
+                                    style: const TextStyle(color: Colors.white)),
+                          ),
+                          title: Text(t.$3),
+                          subtitle: t.$2 ? const Text('مجموعة') : null,
+                        ),
+                    ],
+                  ),
+          ),
+          SafeArea(
+            top: false,
+            child: Padding(
+              padding: const EdgeInsets.all(12),
+              child: SizedBox(
+                width: double.infinity,
+                height: 48,
+                child: FilledButton(
+                  onPressed: chosen.isEmpty
+                      ? null
+                      : () => Navigator.pop(context, [
+                            for (final t in all)
+                              if (chosen.contains(t.$1)) t
+                          ]),
+                  child: Text(chosen.isEmpty ? 'اختر محادثة' : 'إرسال (${chosen.length})'),
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
 }
 
 // Sends a chat message from outside the chat screen (status reactions and replies).
@@ -6536,6 +6709,7 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
     clearNotification();
     inputFocus.addListener(handleInputFocus);
     unawaited(loadComposerPreferences());
+    unawaited(loadMsgPrefs());
     final ids = [me, widget.uid]..sort();
     final chatId = isGroup ? widget.uid : ids.join('_');
     messages = isGroup
@@ -6708,6 +6882,497 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
     );
   }
 
+  // ---- Selecting messages (long press), like WhatsApp ----
+  final List<String> picked = [];
+  final Map<String, Map<String, dynamic>> pickedData = {};
+  final Map<String, GlobalKey> bubbleKeys = {};
+  OverlayEntry? reactionBar;
+  final Set<String> starred = {};
+  Map<String, dynamic>? pinned;
+  File? msgPrefsFile;
+  List<String> recentReactions = ['👍', '❤️', '😂', '😮', '😢', '🙏'];
+  bool get selecting => picked.isNotEmpty;
+
+  Future<void> loadMsgPrefs() async {
+    try {
+      final dir = await getApplicationSupportDirectory();
+      final ids = [me, widget.uid]..sort();
+      final chatId = isGroup ? widget.uid : ids.join('_');
+      msgPrefsFile = File('${dir.path}/msgprefs_${me}_$chatId.json');
+      if (await msgPrefsFile!.exists()) {
+        final x = jsonDecode(await msgPrefsFile!.readAsString());
+        if (x is Map) {
+          starred
+            ..clear()
+            ..addAll((x['starred'] as List? ?? const []).whereType<String>());
+          final p = x['pin'];
+          if (p is Map) pinned = Map<String, dynamic>.from(p);
+        }
+      }
+      final r = File('${dir.path}/recent_reactions.json');
+      if (await r.exists()) {
+        final y = jsonDecode(await r.readAsString());
+        if (y is List) {
+          final list = y.whereType<String>().take(6).toList();
+          for (final d in const ['👍', '❤️', '😂', '😮', '😢', '🙏']) {
+            if (list.length < 6 && !list.contains(d)) list.add(d);
+          }
+          recentReactions = list;
+        }
+      }
+    } catch (error) {
+      debugPrint('Could not load message preferences: $error');
+    }
+    if (mounted) setState(() {});
+  }
+
+  Future<void> saveMsgPrefs() async {
+    final f = msgPrefsFile;
+    if (f == null) return;
+    try {
+      await f.writeAsString(jsonEncode({'starred': starred.toList(), 'pin': pinned}),
+          flush: true);
+    } catch (_) {}
+  }
+
+  Future<void> rememberReaction(String e) async {
+    recentReactions = [e, ...recentReactions.where((x) => x != e)].take(6).toList();
+    try {
+      final dir = await getApplicationSupportDirectory();
+      await File('${dir.path}/recent_reactions.json')
+          .writeAsString(jsonEncode(recentReactions), flush: true);
+    } catch (_) {}
+  }
+
+  Map<String, dynamic>? liveData(String id) {
+    for (final d in latestDocs) {
+      if (d.id == id) return d.data();
+    }
+    return pickedData[id];
+  }
+
+  void pickMessage(String id, Map<String, dynamic> m) {
+    HapticFeedback.mediumImpact();
+    setState(() {
+      if (picked.contains(id)) {
+        picked.remove(id);
+        pickedData.remove(id);
+      } else {
+        picked.add(id);
+        pickedData[id] = m;
+      }
+    });
+    syncReactionBar();
+  }
+
+  void clearPick() {
+    hideReactionBar();
+    if (!mounted) return;
+    setState(() {
+      picked.clear();
+      pickedData.clear();
+    });
+  }
+
+  void hideReactionBar() {
+    try {
+      reactionBar?.remove();
+    } catch (_) {}
+    reactionBar = null;
+  }
+
+  // The row of reactions that floats next to a single selected message.
+  void syncReactionBar() {
+    hideReactionBar();
+    if (picked.length != 1) return;
+    final id = picked.first;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || picked.length != 1 || picked.first != id || reactionBar != null) return;
+      final box = bubbleKeys[id]?.currentContext?.findRenderObject() as RenderBox?;
+      if (box == null || !box.attached) return;
+      final origin = box.localToGlobal(Offset.zero);
+      final size = box.size;
+      final screen = MediaQuery.of(context).size;
+      const barW = 300.0;
+      const barH = 50.0;
+      final minTop = MediaQuery.of(context).padding.top + kToolbarHeight + 4;
+      var top = origin.dy - barH - 6;
+      if (top < minTop) top = origin.dy + size.height + 6;
+      top = top.clamp(minTop, screen.height - barH - 90).toDouble();
+      final left =
+          (origin.dx + size.width / 2 - barW / 2).clamp(8.0, screen.width - barW - 8).toDouble();
+      final current = (liveData(id)?['reactions'] as Map?)?[me];
+      reactionBar = OverlayEntry(
+        builder: (_) => Positioned(
+          left: left,
+          top: top,
+          child: Material(
+            elevation: 8,
+            color: Colors.white,
+            borderRadius: BorderRadius.circular(30),
+            child: SizedBox(
+              width: barW,
+              height: barH,
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+                children: [
+                  for (final e in recentReactions)
+                    InkWell(
+                      customBorder: const CircleBorder(),
+                      onTap: () => chooseReaction(id, e),
+                      child: Container(
+                        width: 38,
+                        height: 38,
+                        alignment: Alignment.center,
+                        decoration: current == e
+                            ? const BoxDecoration(color: Color(0xFFCCE4FF), shape: BoxShape.circle)
+                            : null,
+                        child: Text(e, style: const TextStyle(fontSize: 24)),
+                      ),
+                    ),
+                  InkWell(
+                    customBorder: const CircleBorder(),
+                    onTap: () => moreReactions(id),
+                    child: Container(
+                      width: 34,
+                      height: 34,
+                      decoration:
+                          const BoxDecoration(color: Color(0xFFEAF0F6), shape: BoxShape.circle),
+                      child: const Icon(Icons.add, color: grey, size: 22),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+      Overlay.of(context).insert(reactionBar!);
+    });
+  }
+
+  Future<void> chooseReaction(String id, String e) async {
+    final current = (liveData(id)?['reactions'] as Map?)?[me];
+    final remove = current == e;
+    clearPick();
+    await react(id, e, remove);
+    if (!remove) {
+      if (mounted) burst(context, e);
+      Sfx.play(soundFor[e] ?? 'like');
+      unawaited(rememberReaction(e));
+    }
+  }
+
+  void moreReactions(String id) {
+    hideReactionBar();
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      builder: (sheet) => SizedBox(
+        height: MediaQuery.of(context).size.height * 0.5,
+        child: GridView.count(
+          crossAxisCount: 8,
+          padding: const EdgeInsets.all(12),
+          children: [
+            for (final e in emojiCategories[1])
+              InkWell(
+                onTap: () {
+                  Navigator.pop(sheet);
+                  chooseReaction(id, e);
+                },
+                child: Center(child: Text(e, style: const TextStyle(fontSize: 26))),
+              ),
+          ],
+        ),
+      ),
+    ).then((_) {
+      if (mounted && picked.length == 1) syncReactionBar();
+    });
+  }
+
+  String stampWhen(Object? t) {
+    if (t is! Timestamp) return '';
+    final d = t.toDate();
+    return '${dayLabel(d)} • ${formatClock(d)}';
+  }
+
+  PreferredSizeWidget pickBar() {
+    final one = picked.length == 1;
+    final id = one ? picked.first : '';
+    final m = one ? (liveData(id) ?? pickedData[id]) : null;
+    final allStarred = picked.every(starred.contains);
+    final plainText = one &&
+        m != null &&
+        m['file'] == null &&
+        m['image'] == null &&
+        m['audio'] == null &&
+        m['sticker'] == null &&
+        m['clip'] == null &&
+        '${m['text'] ?? ''}'.isNotEmpty;
+    return AppBar(
+      titleSpacing: 0,
+      leading: BackButton(onPressed: clearPick),
+      title: Text('${picked.length}', style: const TextStyle(fontSize: 20)),
+      actions: [
+        if (one)
+          IconButton(
+            tooltip: 'رد',
+            icon: const Icon(Icons.reply),
+            onPressed: () {
+              final target = m;
+              clearPick();
+              setState(() => replying = target);
+              inputFocus.requestFocus();
+            },
+          ),
+        IconButton(
+          tooltip: allStarred ? 'إلغاء التمييز' : 'تمييز بنجمة',
+          icon: Icon(allStarred ? Icons.star : Icons.star_border),
+          onPressed: () {
+            setState(() {
+              if (allStarred) {
+                starred.removeAll(picked);
+              } else {
+                starred.addAll(picked);
+              }
+            });
+            unawaited(saveMsgPrefs());
+            clearPick();
+          },
+        ),
+        IconButton(
+          tooltip: 'حذف',
+          icon: const Icon(Icons.delete_outline),
+          onPressed: deletePicked,
+        ),
+        IconButton(
+          tooltip: 'إعادة توجيه',
+          icon: const Icon(Icons.forward),
+          onPressed: forwardPicked,
+        ),
+        if (one && m != null)
+          PopupMenuButton<String>(
+            onSelected: (choice) {
+              if (choice == 'info') showInfo(id);
+              if (choice == 'share') {
+                final text = '${m['text']}';
+                clearPick();
+                native.invokeMethod<void>('shareText', {'text': text}).catchError((Object _) {
+                  show('تعذرت المشاركة');
+                });
+              }
+              if (choice == 'copy') {
+                Clipboard.setData(ClipboardData(text: '${m['text']}'));
+                clearPick();
+                show('تم النسخ');
+              }
+              if (choice == 'pin') {
+                final isPinned = pinned?['id'] == id;
+                setState(() => pinned = isPinned ? null : {'id': id, 'text': preview(m)});
+                unawaited(saveMsgPrefs());
+                clearPick();
+              }
+              if (choice == 'favorite') {
+                clearPick();
+                keep(m);
+              }
+              if (choice == 'sticker') {
+                clearPick();
+                editSticker((m['image'] as Blob).bytes, saved: {});
+              }
+            },
+            itemBuilder: (_) => [
+              const PopupMenuItem(value: 'info', child: Text('معلومات')),
+              if (plainText) const PopupMenuItem(value: 'share', child: Text('مشاركة')),
+              if (plainText) const PopupMenuItem(value: 'copy', child: Text('نسخ')),
+              PopupMenuItem(
+                  value: 'pin', child: Text(pinned?['id'] == id ? 'إلغاء التثبيت' : 'تثبيت')),
+              if (m['clip'] == 'custom' || m['sticker'] == 'custom')
+                const PopupMenuItem(value: 'favorite', child: Text('إضافة إلى المفضلة')),
+              if (m['image'] != null && m['clip'] == null)
+                PopupMenuItem(
+                    value: 'sticker',
+                    child: Text(m['sticker'] != null ? 'تعديل' : 'تحويلها إلى ملصق')),
+            ],
+          ),
+      ],
+    );
+  }
+
+  void showInfo(String id) {
+    final m = liveData(id) ?? <String, dynamic>{};
+    final mine = m['from'] == me;
+    clearPick();
+    Widget row(IconData icon, String title, String value, {Color color = grey}) => ListTile(
+          dense: true,
+          leading: Icon(icon, color: color),
+          title: Text(title),
+          subtitle: value.isEmpty ? null : Text(value),
+        );
+    final rows = <Widget>[];
+    if (mine && !isGroup) {
+      final read = m['read'] == true;
+      final got = m['got'] == true || read;
+      final readAt = stampWhen(m['readAt']);
+      final gotAt = stampWhen(m['gotAt'] ?? m['readAt']);
+      rows.add(row(Icons.done_all, 'تمت المشاهدة',
+          read ? (readAt.isEmpty ? 'نعم' : readAt) : 'لم تُشاهد بعد',
+          color: read ? blue : grey));
+      rows.add(row(Icons.done_all, 'تم التسليم',
+          got ? (gotAt.isEmpty ? 'نعم' : gotAt) : 'لم تُسلَّم بعد'));
+    }
+    if (mine && isGroup) {
+      final ids = List<String>.from((m['seenBy'] as List?) ?? const []);
+      rows.add(row(Icons.visibility_outlined, 'شاهدها',
+          ids.isEmpty ? 'لم يشاهدها أحد بعد' : ids.map(nameOf).join('، ')));
+    }
+    rows.add(row(Icons.schedule, mine ? 'تم الإرسال' : 'وصلت', stampWhen(m['at'])));
+    showModalBottomSheet<void>(
+      context: context,
+      builder: (_) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(20, 18, 20, 6),
+              child: Text(preview(m),
+                  maxLines: 3,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(fontSize: 16, color: navy, fontWeight: FontWeight.w700)),
+            ),
+            const Divider(),
+            ...rows,
+            const SizedBox(height: 8),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Future<void> deletePicked() async {
+    final ids = List<String>.from(picked);
+    final data = {for (final i in ids) i: liveData(i) ?? pickedData[i] ?? <String, dynamic>{}};
+    final allMine = ids.every((i) => data[i]!['from'] == me);
+    final choice = await showModalBottomSheet<String>(
+      context: context,
+      builder: (sheet) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Padding(
+              padding: const EdgeInsets.all(16),
+              child: Text(ids.length == 1 ? 'حذف الرسالة؟' : 'حذف ${ids.length} رسائل؟',
+                  style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w700, color: navy)),
+            ),
+            ListTile(
+              leading: const Icon(Icons.delete_outline, color: grey),
+              title: const Text('حذف لدي'),
+              subtitle: const Text('تختفي من هذا الجهاز فقط'),
+              onTap: () => Navigator.pop(sheet, 'me'),
+            ),
+            if (allMine)
+              ListTile(
+                leading: const Icon(Icons.delete_forever, color: Colors.red),
+                title: const Text('حذف لدى الجميع'),
+                subtitle: const Text('إزالة الرسالة من المحادثة عند الطرفين'),
+                onTap: () => Navigator.pop(sheet, 'all'),
+              ),
+          ],
+        ),
+      ),
+    );
+    if (choice == null || !mounted) return;
+    if (choice == 'all') {
+      final ok = await sure(
+        'حذف لدى الجميع',
+        'سيتم حذف ${ids.length == 1 ? 'الرسالة' : 'الرسائل'} من المحادثة عندك وعند الطرف الآخر.',
+        'حذف لدى الجميع',
+      );
+      if (!ok || !mounted) return;
+    }
+    clearPick();
+    for (final id in ids) {
+      if (choice == 'me') {
+        await deleteForMe(id);
+      } else {
+        await unsend(id, wasRead: data[id]!['read'] == true, message: data[id]!);
+      }
+      if (starred.remove(id)) unawaited(saveMsgPrefs());
+    }
+  }
+
+  Map<String, dynamic>? forwardable(Map<String, dynamic> m) {
+    if (m['file'] != null || m['deleted'] == true) return null;
+    final out = <String, dynamic>{};
+    for (final k in const ['text', 'image', 'sticker', 'clip', 'audio', 'audioKind', 'secs']) {
+      if (m[k] != null) out[k] = m[k];
+    }
+    if (out.isEmpty) return null;
+    out.putIfAbsent('text', () => '');
+    return out;
+  }
+
+  Future<void> forwardPicked() async {
+    final items = [
+      for (final id in picked)
+        (liveData(id) ?? pickedData[id] ?? <String, dynamic>{}),
+    ]..sort((a, b) {
+        final x = (a['at'] as Timestamp?)?.millisecondsSinceEpoch ?? 1 << 50;
+        final y = (b['at'] as Timestamp?)?.millisecondsSinceEpoch ?? 1 << 50;
+        return x.compareTo(y);
+      });
+    final ready = [for (final m in items) if (forwardable(m) != null) m];
+    if (ready.isEmpty) {
+      show('لا يمكن إعادة توجيه الملفات الكبيرة');
+      return;
+    }
+    final skipped = items.length - ready.length;
+    hideReactionBar();
+    final targets = await showModalBottomSheet<List<(String, bool, String)>>(
+      context: context,
+      isScrollControlled: true,
+      builder: (_) => ForwardPicker(me: me),
+    );
+    if (targets == null || targets.isEmpty || !mounted) {
+      if (mounted && picked.length == 1) syncReactionBar();
+      return;
+    }
+    clearPick();
+    show('جارٍ إعادة التوجيه...');
+    String myName = '';
+    try {
+      myName = '${(await db.collection('users').doc(me).get()).data()?['name'] ?? ''}';
+    } catch (_) {}
+    var failed = false;
+    for (final t in targets) {
+      for (final m in ready) {
+        try {
+          await forwardTo(t.$1, t.$2, preview(m), forwardable(m)!, myName);
+        } catch (error) {
+          failed = true;
+          debugPrint('Forward failed: $error');
+        }
+      }
+    }
+    show(failed
+        ? 'تعذر إرسال بعض الرسائل'
+        : (skipped > 0
+            ? 'تمت إعادة التوجيه (تم تخطي $skipped ملف كبير)'
+            : 'تمت إعادة التوجيه'));
+  }
+
+  void goToPinned() {
+    final id = '${pinned?['id']}';
+    final ctx = bubbleKeys[id]?.currentContext;
+    if (ctx == null) {
+      show('الرسالة المثبتة بعيدة، مرّر للأعلى للوصول إليها');
+      return;
+    }
+    Scrollable.ensureVisible(ctx,
+        duration: const Duration(milliseconds: 300), alignment: 0.5);
+  }
+
   Future<void> deleteForMe(String id) async {
     final wasLatest = latestDocs.isNotEmpty && latestDocs.first.id == id;
     setState(() => hiddenMessageIds.add(id));
@@ -6746,14 +7411,16 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
 
     final batch = db.batch();
     for (final d in pending) {
-      batch.update(d.reference, {'read': true, 'got': true});
+      batch.update(d.reference, {'read': true, 'got': true, 'readAt': FieldValue.serverTimestamp()});
     }
     try {
       await batch.commit();
     } catch (_) {
       // One message removed meanwhile must not lose the marks of the others.
       for (final d in pending) {
-        unawaited(d.reference.update({'read': true, 'got': true}).catchError((Object _) {
+        unawaited(d.reference
+            .update({'read': true, 'got': true, 'readAt': FieldValue.serverTimestamp()})
+            .catchError((Object _) {
           marked.remove(d.id);
         }));
       }
@@ -6789,6 +7456,7 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
     durationChanged.cancel();
     playbackPosition.dispose();
     playbackDuration.dispose();
+    hideReactionBar();
     reacting.cancel();
     seenSub?.cancel();
     recorder.dispose();
@@ -8569,6 +9237,10 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
       textDirection: TextDirection.ltr,
       mainAxisSize: MainAxisSize.min,
       children: [
+        if (starred.contains(m['_id'])) ...[
+          Icon(Icons.star, size: 12, color: color),
+          const SizedBox(width: 3),
+        ],
         Text(formatClock(at),
             style: TextStyle(
               fontSize: 11,
@@ -8623,6 +9295,22 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
 
   Widget bubble(String id, Map<String, dynamic> m, bool pending,
       {bool head = true, bool tail = true}) {
+    final removed = m['deleted'] == true ||
+        optimisticDeletedMessageIds.contains(id) ||
+        locallyDeletedMessageIds.contains(id);
+    return GestureDetector(
+      behavior: HitTestBehavior.translucent,
+      onTap: selecting && !removed ? () => pickMessage(id, m) : null,
+      onLongPress: removed ? null : () => pickMessage(id, m),
+      child: Container(
+        color: picked.contains(id) ? const Color(0x332196F3) : Colors.transparent,
+        child: bubbleCore(id, {...m, '_id': id}, pending, head: head, tail: tail),
+      ),
+    );
+  }
+
+  Widget bubbleCore(String id, Map<String, dynamic> m, bool pending,
+      {bool head = true, bool tail = true}) {
     final mine = m['from'] == me;
     final removed = m['deleted'] == true ||
         optimisticDeletedMessageIds.contains(id) ||
@@ -8666,11 +9354,15 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
           SizedBox(width: 34, child: tail ? senderAvatar('${m['from']}') : null),
         Flexible(child: GestureDetector(
         onLongPress: () {
-          HapticFeedback.mediumImpact();
-          if (removed) return removedOptions(id);
-          options(id, m);
+          if (removed) {
+            HapticFeedback.mediumImpact();
+            return removedOptions(id);
+          }
+          pickMessage(id, m);
         },
-        child: Column(
+        child: Stack(children: [
+        Column(
+          key: bubbleKeys.putIfAbsent(id, () => GlobalKey()),
           crossAxisAlignment: mine ? CrossAxisAlignment.end : CrossAxisAlignment.start,
           children: [
             Container(
@@ -8698,6 +9390,22 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
                               fontSize: 12,
                               fontWeight: FontWeight.w700,
                               color: memberColor('${m['from']}'))),
+                    ),
+                  if (!removed && m['forwarded'] == true)
+                    Padding(
+                      padding: EdgeInsets.fromLTRB(media ? 12 : 0, media ? 8 : 0, media ? 12 : 0, 3),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(Icons.forward, size: 13, color: color.withAlpha(170)),
+                          const SizedBox(width: 3),
+                          Text('معاد توجيهها',
+                              style: TextStyle(
+                                  fontSize: 11.5,
+                                  fontStyle: FontStyle.italic,
+                                  color: color.withAlpha(170))),
+                        ],
+                      ),
                     ),
                   if (removed)
                     Row(
@@ -8877,6 +9585,15 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
               ),
           ],
         ),
+        if (selecting && !removed)
+          Positioned.fill(
+            child: GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTap: () => pickMessage(id, m),
+              onLongPress: () => pickMessage(id, m),
+            ),
+          ),
+        ]),
       )),
       ],
       ),
@@ -8984,9 +9701,17 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
   Widget build(BuildContext context) {
     final c = widget.contact;
     final reply = replying;
-    return Scaffold(
+    final pin = pinned;
+    return PopScope(
+      canPop: !selecting,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop && selecting) clearPick();
+      },
+      child: Scaffold(
       backgroundColor: paper,
-      appBar: searching
+      appBar: selecting
+          ? pickBar()
+          : searching
           ? AppBar(
               leading: IconButton(
                   onPressed: () => setState(() {
@@ -9101,6 +9826,36 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
       body: SafeArea(
         child: Column(
           children: [
+            if (pin != null && !selecting)
+              Material(
+                color: const Color(0xFFEAF4FF),
+                child: InkWell(
+                  onTap: goToPinned,
+                  child: Padding(
+                    padding: const EdgeInsetsDirectional.only(start: 14),
+                    child: Row(
+                      children: [
+                        const Icon(Icons.push_pin, size: 18, color: blue),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text('${pin['text']}',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(color: navy)),
+                        ),
+                        IconButton(
+                          tooltip: 'إلغاء التثبيت',
+                          icon: const Icon(Icons.close, size: 18, color: grey),
+                          onPressed: () {
+                            setState(() => pinned = null);
+                            unawaited(saveMsgPrefs());
+                          },
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
             Expanded(
               child: StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
                 stream: stream,
@@ -9133,7 +9888,12 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
                             style: TextStyle(fontSize: 18, color: grey)));
                   }
                   final places = {for (var i = 0; i < docs.length; i++) docs[i].id: i};
-                  return ListView.builder(
+                  return NotificationListener<ScrollStartNotification>(
+                    onNotification: (_) {
+                      if (reactionBar != null) hideReactionBar();
+                      return false;
+                    },
+                    child: ListView.builder(
                     reverse: true,
                     padding: const EdgeInsets.all(14),
                     itemCount: docs.length,
@@ -9174,7 +9934,7 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
                         ],
                       );
                     },
-                  );
+                  ));
                 },
               ),
             ),
@@ -9223,7 +9983,7 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
           ],
         ),
       ),
-    );
+    ));
   }
 }
 
