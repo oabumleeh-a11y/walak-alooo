@@ -439,7 +439,7 @@ KOTLIN
 sed -i 's#</application>#<receiver android:name=".Notify" android:exported="true" android:permission="com.google.android.c2dm.permission.SEND"><intent-filter><action android:name="com.google.android.c2dm.intent.RECEIVE"/></intent-filter></receiver></application>#' app/android/app/src/main/AndroidManifest.xml
 if [ -f icon.png ]; then
   for d in app/android/app/src/main/res/mipmap-*; do
-    if [ -f icon_round.png ]; then cp icon_round.png "$d/ic_launcher.png"; else cp icon.png "$d/ic_launcher.png"; fi
+    cp icon.png "$d/ic_launcher.png"
   done
 fi
 RES=app/android/app/src/main/res
@@ -450,8 +450,8 @@ cp icon.png $RES/drawable-nodpi/ic_face.png
 if [ -f icon_front.png ]; then
   cp icon_front.png $RES/drawable-nodpi/ic_front.png
   mkdir -p $RES/mipmap-anydpi-v26
-  echo '<resources><color name="ic_back">#0015BE</color></resources>' > $RES/values/ic_back.xml
-  echo '<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android"><background android:drawable="@android:color/transparent"/><foreground android:drawable="@drawable/ic_front"/></adaptive-icon>' > $RES/mipmap-anydpi-v26/ic_launcher.xml
+  echo '<resources><color name="ic_back">#FED600</color></resources>' > $RES/values/ic_back.xml
+  echo '<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android"><background android:drawable="@color/ic_back"/><foreground android:drawable="@drawable/ic_front"/></adaptive-icon>' > $RES/mipmap-anydpi-v26/ic_launcher.xml
 fi
 # The small white icon in the status bar.
 if [ -f ic_notify.png ]; then
