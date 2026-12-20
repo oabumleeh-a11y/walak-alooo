@@ -8,6 +8,7 @@ rm -rf app/test
 sed -i 's/android:label="[^"]*"/android:label="ولك الووو"/' app/android/app/src/main/AndroidManifest.xml
 sed -i '/<manifest/a <uses-permission android:name="android.permission.INTERNET"/>' app/android/app/src/main/AndroidManifest.xml
 sed -i '/<manifest/a <uses-permission android:name="android.permission.RECORD_AUDIO"/>' app/android/app/src/main/AndroidManifest.xml
+sed -i '/<manifest/a <uses-permission android:name="android.permission.READ_CONTACTS"/>' app/android/app/src/main/AndroidManifest.xml
 sed -i 's/<application/<application android:allowBackup="false" android:fullBackupContent="false"/' app/android/app/src/main/AndroidManifest.xml
 sed -i '/<manifest/a <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>' app/android/app/src/main/AndroidManifest.xml
 echo '<resources><string name="google_app_id">1:99013971560:android:1903e68456ee3da55c75dd</string><string name="gcm_defaultSenderId">99013971560</string><string name="google_api_key">AIzaSyCxTJ1yd2At-ZKW8Tx9i4bn8ykrwJpD8OM</string><string name="project_id">walak-alooo</string><string name="google_storage_bucket">walak-alooo.firebasestorage.app</string></resources>' > app/android/app/src/main/res/values/firebase.xml
@@ -76,6 +77,24 @@ class MainActivity : FlutterActivity() {
                         "save" -> result.success(save(
                             call.argument<String>("path")!!, call.argument<String>("name")!!,
                             call.argument<Boolean>("open") == true))
+                        "contacts" -> {
+                            if (androidx.core.content.ContextCompat.checkSelfPermission(
+                                    this, android.Manifest.permission.READ_CONTACTS) ==
+                                android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                                readContacts(result)
+                            } else {
+                                pendingContacts = result
+                                androidx.core.app.ActivityCompat.requestPermissions(
+                                    this, arrayOf(android.Manifest.permission.READ_CONTACTS), 4411)
+                            }
+                        }
+                        "sms" -> {
+                            val number = call.argument<String>("number") ?: ""
+                            val sms = Intent(Intent.ACTION_SENDTO, Uri.parse("smsto:" + Uri.encode(number)))
+                            sms.putExtra("sms_body", call.argument<String>("body") ?: "")
+                            startActivity(sms)
+                            result.success(null)
+                        }
                         "shareText" -> {
                             val send = Intent(Intent.ACTION_SEND)
                             send.type = "text/plain"
@@ -110,6 +129,50 @@ class MainActivity : FlutterActivity() {
                     result.error("media", e.message, null)
                 }
             }
+    }
+
+    private var pendingContacts: MethodChannel.Result? = null
+
+    override fun onRequestPermissionsResult(
+        requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == 4411) {
+            val waiting = pendingContacts
+            pendingContacts = null
+            if (waiting != null) {
+                if (grantResults.isNotEmpty() &&
+                    grantResults[0] == android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                    readContacts(waiting)
+                } else {
+                    waiting.success(null)
+                }
+            }
+        }
+    }
+
+    // Names and numbers from the phone's contacts. They never leave the phone as they are.
+    private fun readContacts(result: MethodChannel.Result) {
+        thread {
+            val list = ArrayList<HashMap<String, String>>()
+            try {
+                val cursor = contentResolver.query(
+                    android.provider.ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
+                    arrayOf(
+                        android.provider.ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME,
+                        android.provider.ContactsContract.CommonDataKinds.Phone.NUMBER),
+                    null, null, null)
+                cursor?.use {
+                    while (it.moveToNext()) {
+                        val item = HashMap<String, String>()
+                        item["name"] = it.getString(0) ?: ""
+                        item["phone"] = it.getString(1) ?: ""
+                        list.add(item)
+                    }
+                }
+            } catch (e: Exception) {
+            }
+            runOnUiThread { result.success(list) }
+        }
     }
 
     // Length of a video and a small picture of it.
@@ -459,7 +522,7 @@ if [ -f ic_notify.png ]; then
   cp ic_notify.png $RES/drawable-xxxhdpi/ic_notify.png
 fi
 cd app
-flutter pub add firebase_core firebase_auth cloud_firestore record audioplayers path_provider image_picker firebase_messaging http file_selector google_mlkit_subject_segmentation video_player just_waveform
+flutter pub add firebase_core firebase_auth cloud_firestore record audioplayers path_provider image_picker firebase_messaging http file_selector google_mlkit_subject_segmentation video_player just_waveform crypto
 cp ../icon.png icon.png
 for d in sounds clips stickers; do
   mkdir -p $d
