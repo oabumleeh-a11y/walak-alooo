@@ -1103,10 +1103,7 @@ class _ProfilePageState extends State<ProfilePage> {
                       style: const TextStyle(fontSize: 26, fontWeight: FontWeight.bold)),
                   if ('${data?['nickname'] ?? ''}'.isNotEmpty)
                     NicknameTag('${data!['nickname']}'),
-                  if ('${data?['bio'] ?? ''}'.isNotEmpty)
-                    Text('${data!['bio']}',
-                        textAlign: TextAlign.center,
-                        style: const TextStyle(fontSize: 16, color: grey)),
+                  if ('${data?['bio'] ?? ''}'.isNotEmpty) BioQuote('${data!['bio']}'),
                   if ('${data?['username'] ?? ''}'.isNotEmpty)
                     Text('@${data!['username']}', style: const TextStyle(color: grey)),
                   TextButton.icon(
@@ -4237,44 +4234,111 @@ class MarketPage extends StatelessWidget {
   }
 }
 
-// The title shown right under a person's name.
-class NicknameTag extends StatelessWidget {
-  const NicknameTag(this.text, {super.key});
+// The title shown right under a person's name: a dark plate with a gold edge and a
+// slow shine that passes over the letters.
+class NicknameTag extends StatefulWidget {
+  const NicknameTag(this.text, {super.key, this.compact = false});
+  final String text;
+  final bool compact;
+
+  @override
+  State<NicknameTag> createState() => _NicknameTagState();
+}
+
+class _NicknameTagState extends State<NicknameTag> with SingleTickerProviderStateMixin {
+  late final AnimationController shine =
+      AnimationController(vsync: this, duration: const Duration(milliseconds: 3200))..repeat();
+
+  @override
+  void dispose() {
+    shine.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final small = widget.compact;
+    return Padding(
+      padding: EdgeInsets.only(top: small ? 2 : 9),
+      child: Container(
+        padding: const EdgeInsets.all(1.6),
+        decoration: BoxDecoration(
+          gradient: const LinearGradient(
+              colors: [Color(0xFFFFE9A8), Color(0xFFD99A1E), Color(0xFFFFE9A8)]),
+          borderRadius: BorderRadius.circular(26),
+          boxShadow: const [BoxShadow(color: Color(0x55FFC247), blurRadius: 14, spreadRadius: 1)],
+        ),
+        child: Container(
+          padding: EdgeInsets.symmetric(horizontal: small ? 14 : 20, vertical: small ? 5 : 8),
+          decoration: BoxDecoration(
+            gradient: const LinearGradient(
+              colors: [Color(0xFF1E4068), Color(0xFF0B1B2E)],
+              begin: Alignment.topCenter,
+              end: Alignment.bottomCenter,
+            ),
+            borderRadius: BorderRadius.circular(25),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(Icons.workspace_premium_rounded,
+                  size: small ? 16 : 22, color: const Color(0xFFFFC247)),
+              SizedBox(width: small ? 7 : 10),
+              Flexible(
+                child: AnimatedBuilder(
+                  animation: shine,
+                  builder: (_, child) => ShaderMask(
+                    blendMode: BlendMode.srcIn,
+                    shaderCallback: (r) => LinearGradient(
+                      begin: Alignment(-2.4 + 4.8 * shine.value, 0),
+                      end: Alignment(-1.2 + 4.8 * shine.value, 0),
+                      colors: const [Color(0xFFFFC247), Color(0xFFFFFBEA), Color(0xFFFFC247)],
+                    ).createShader(r),
+                    child: child,
+                  ),
+                  child: Text(widget.text,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                          fontSize: small ? 13.5 : 17,
+                          fontWeight: FontWeight.w900,
+                          letterSpacing: 0.6)),
+                ),
+              ),
+              SizedBox(width: small ? 7 : 10),
+              Icon(Icons.auto_awesome, size: small ? 13 : 17, color: const Color(0xFFFFC247)),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+// The line a person writes under their name, shown as a quote.
+class BioQuote extends StatelessWidget {
+  const BioQuote(this.text, {super.key});
   final String text;
 
   @override
   Widget build(BuildContext context) {
-    const gold = [Color(0xFFFFE9A8), Color(0xFFFFC247), Color(0xFFFFE9A8)];
-    return Padding(
-      padding: const EdgeInsets.only(top: 7),
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 5),
-        decoration: BoxDecoration(
-          gradient: const LinearGradient(colors: [Color(0xFF1B3A5C), Color(0xFF0E2238)]),
-          borderRadius: BorderRadius.circular(20),
-          border: Border.all(color: const Color(0xFFFFC247), width: 1.1),
-          boxShadow: const [BoxShadow(color: Color(0x33FFC247), blurRadius: 10)],
-        ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            const Icon(Icons.auto_awesome, size: 13, color: Color(0xFFFFC247)),
-            const SizedBox(width: 7),
-            Flexible(
-              child: ShaderMask(
-                blendMode: BlendMode.srcIn,
-                shaderCallback: (r) => const LinearGradient(colors: gold).createShader(r),
-                child: Text(text,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
-                        fontSize: 14, fontWeight: FontWeight.w800, letterSpacing: 0.4)),
-              ),
-            ),
-            const SizedBox(width: 7),
-            const Icon(Icons.auto_awesome, size: 13, color: Color(0xFFFFC247)),
-          ],
-        ),
+    return Container(
+      margin: const EdgeInsets.only(top: 14),
+      padding: const EdgeInsets.fromLTRB(14, 10, 14, 12),
+      decoration: BoxDecoration(
+        gradient: const LinearGradient(colors: [Color(0xFFF3F8FE), Color(0xFFFFFBF2)]),
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(color: const Color(0xFFE3ECF5)),
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(Icons.format_quote_rounded, size: 24, color: blue.withAlpha(140)),
+          Text(text,
+              textAlign: TextAlign.center,
+              style: const TextStyle(
+                  fontSize: 15.5, height: 1.55, color: ink, fontStyle: FontStyle.italic)),
+        ],
       ),
     );
   }
@@ -4362,15 +4426,7 @@ class PersonPage extends StatelessWidget {
                         padding: const EdgeInsets.only(top: 6),
                         child: Text('@$username', style: const TextStyle(color: grey)),
                       ),
-                    if (bio.isNotEmpty)
-                      Padding(
-                        padding: const EdgeInsets.only(top: 10),
-                        child: Text(
-                          bio,
-                          textAlign: TextAlign.center,
-                          style: const TextStyle(fontSize: 15, color: grey, height: 1.4),
-                        ),
-                      ),
+                    if (bio.isNotEmpty) BioQuote(bio),
                   ],
                 ),
               ),
@@ -7475,6 +7531,59 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
   bool tiredOfWaiting = false;
   late final StreamSubscription<DocumentSnapshot<Map<String, dynamic>>> reading;
 
+  // ---- A welcome card with the friend's title and line, shown when the chat opens ----
+  Map<String, dynamic>? friendInfo;
+  StreamSubscription<DocumentSnapshot<Map<String, dynamic>>>? infoSub;
+  Timer? bannerTimer;
+  bool bannerOn = true;
+
+  Widget profileBanner() {
+    final nick = '${friendInfo?['nickname'] ?? ''}';
+    final bio = '${friendInfo?['bio'] ?? ''}';
+    final show = bannerOn && !selecting && !searching && (nick.isNotEmpty || bio.isNotEmpty);
+    return AnimatedSize(
+      duration: const Duration(milliseconds: 380),
+      curve: Curves.easeOutCubic,
+      alignment: Alignment.topCenter,
+      child: !show
+          ? const SizedBox(width: double.infinity)
+          : GestureDetector(
+              onTap: () => setState(() => bannerOn = false),
+              child: Container(
+                width: double.infinity,
+                margin: const EdgeInsets.fromLTRB(12, 8, 12, 2),
+                padding: const EdgeInsets.fromLTRB(14, 8, 14, 12),
+                decoration: BoxDecoration(
+                  gradient: const LinearGradient(
+                    colors: [Color(0xFF16385C), Color(0xFF0B1B2E)],
+                    begin: Alignment.topRight,
+                    end: Alignment.bottomLeft,
+                  ),
+                  borderRadius: BorderRadius.circular(20),
+                  boxShadow: const [BoxShadow(color: Color(0x2A000000), blurRadius: 10)],
+                ),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    if (nick.isNotEmpty) NicknameTag(nick, compact: true),
+                    if (bio.isNotEmpty)
+                      Padding(
+                        padding: EdgeInsets.only(top: nick.isNotEmpty ? 9 : 2),
+                        child: Text('❝ $bio ❞',
+                            textAlign: TextAlign.center,
+                            style: const TextStyle(
+                                color: Colors.white70,
+                                fontSize: 14,
+                                height: 1.5,
+                                fontStyle: FontStyle.italic)),
+                      ),
+                  ],
+                ),
+              ),
+            ),
+    );
+  }
+
   // ---- "is typing..." ----
   StreamSubscription<QuerySnapshot<Map<String, dynamic>>>? typingSub;
   final Map<String, DateTime> typers = {};
@@ -7579,6 +7688,14 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
     inputFocus.addListener(handleInputFocus);
     input.addListener(typingChanged);
     listenTyping();
+    if (!isGroup) {
+      infoSub = db.collection('users').doc(widget.uid).snapshots().listen((d) {
+        if (mounted) setState(() => friendInfo = d.data());
+      }, onError: (_) {});
+      bannerTimer = Timer(const Duration(seconds: 7), () {
+        if (mounted) setState(() => bannerOn = false);
+      });
+    }
     unawaited(loadComposerPreferences());
     unawaited(loadMsgPrefs());
     final ids = [me, widget.uid]..sort();
@@ -8331,6 +8448,8 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
     recorder.dispose();
     player.dispose();
     input.removeListener(typingChanged);
+    infoSub?.cancel();
+    bannerTimer?.cancel();
     stopTyping();
     typingSub?.cancel();
     typingExpiry?.cancel();
@@ -10741,6 +10860,7 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
                   ),
                 ),
               ),
+            if (!isGroup) profileBanner(),
             Expanded(
               child: StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
                 stream: stream,
