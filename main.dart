@@ -2127,9 +2127,18 @@ class _TrimPageState extends State<TrimPage> {
   double startMs = 0;
   double endMs = 1;
   static const stripFrames = 10;
-  final List<Uint8List?> frames = List<Uint8List?>.filled(stripFrames, null);
+  final Map<int, Uint8List> frameCache = {};
+  int frameTurn = 0;
+  Timer? frameWait;
+  double viewStart = 0;
+  double viewEnd = 1;
+  final Map<int, Offset> touches = {};
+  double pinchDist = 0;
+  double pinchSpan = 0;
   final head = ValueNotifier<double>(0);
   int dragging = 0;
+
+  double get viewSpan => math.max(1.0, viewEnd - viewStart);
 
   double get maxWindowMs => widget.seconds * 1000.0;
 
@@ -2153,6 +2162,8 @@ class _TrimPageState extends State<TrimPage> {
         totalMs = math.max(1.0, duration);
         startMs = 0;
         endMs = math.min(totalMs, maxWindowMs);
+        viewStart = 0;
+        viewEnd = totalMs;
       });
       video.setLooping(false);
       video.play();
@@ -2160,23 +2171,79 @@ class _TrimPageState extends State<TrimPage> {
     }).catchError((_) {});
   }
 
-  // A few small pictures along the video, so the strip shows what is where.
+  // Small pictures of the part of the video that the strip shows right now.
   Future<void> loadFrames() async {
+    final turn = ++frameTurn;
+    final from = viewStart;
+    final span = viewSpan;
     for (var i = 0; i < stripFrames; i++) {
-      final at = (totalMs * (i + 0.5) / stripFrames).round();
+      final at = from + span * (i + 0.5) / stripFrames;
+      final key = (at / 500).round();
+      if (frameCache.containsKey(key)) continue;
       try {
-        final info =
-            await native.invokeMapMethod<String, dynamic>('info', {'path': widget.file.path, 'at': at});
+        final info = await native
+            .invokeMapMethod<String, dynamic>('info', {'path': widget.file.path, 'at': key * 500});
         final picture = info?['thumb'] as Uint8List?;
-        if (!mounted) return;
-        setState(() => frames[i] = picture);
+        if (!mounted || turn != frameTurn) return;
+        if (picture != null) frameCache[key] = picture;
+        setState(() {});
       } catch (_) {}
     }
+  }
+
+  void loadFramesSoon() {
+    frameWait?.cancel();
+    frameWait = Timer(const Duration(milliseconds: 180), () => unawaited(loadFrames()));
+  }
+
+  // The picture closest in time, so the strip never goes blank while new ones load.
+  Uint8List? frameFor(double at) {
+    final key = (at / 500).round();
+    final exact = frameCache[key];
+    if (exact != null) return exact;
+    int? best;
+    for (final k in frameCache.keys) {
+      if (best == null || (k - key).abs() < (best - key).abs()) best = k;
+    }
+    return best == null ? null : frameCache[best];
+  }
+
+  void setView(double span, {double? center}) {
+    final minSpan = math.min(totalMs, math.max(4000.0, (endMs - startMs) * 1.25));
+    final next = span.clamp(minSpan, totalMs).toDouble();
+    final mid = center ?? (startMs + endMs) / 2;
+    final a = (mid - next / 2).clamp(0.0, totalMs - next).toDouble();
+    setState(() {
+      viewStart = a;
+      viewEnd = a + next;
+    });
+    loadFramesSoon();
+  }
+
+  // Moves the visible part along when a handle is pushed to its edge.
+  void followView() {
+    final span = viewSpan;
+    final margin = span * 0.04;
+    var shift = 0.0;
+    if (startMs < viewStart + margin) {
+      shift = startMs - margin - viewStart;
+    } else if (endMs > viewEnd - margin) {
+      shift = endMs + margin - viewEnd;
+    }
+    if (shift == 0) return;
+    final a = (viewStart + shift).clamp(0.0, totalMs - span).toDouble();
+    if (a == viewStart) return;
+    setState(() {
+      viewStart = a;
+      viewEnd = a + span;
+    });
+    loadFramesSoon();
   }
 
   @override
   void dispose() {
     video.removeListener(loop);
+    frameWait?.cancel();
     head.dispose();
     video.dispose();
     super.dispose();
@@ -2257,7 +2324,7 @@ class _TrimPageState extends State<TrimPage> {
   }
 
   void dragMove(double dx, double width) {
-    final change = dx / width * totalMs;
+    final change = dx / width * viewSpan;
     if (dragging == 1) {
       changeRange(RangeValues(startMs + change, endMs));
     } else if (dragging == 2) {
@@ -2275,7 +2342,10 @@ class _TrimPageState extends State<TrimPage> {
       }
       changeRange(RangeValues(a, b));
     }
-    if (dragging != 0) previewAt(dragging == 2 ? math.max(startMs, endMs - 150) : startMs);
+    if (dragging != 0) {
+      followView();
+      previewAt(dragging == 2 ? math.max(startMs, endMs - 150) : startMs);
+    }
   }
 
   // Pictures of the video with a bright frame around the part that will be kept.
@@ -2285,15 +2355,42 @@ class _TrimPageState extends State<TrimPage> {
     const frame = Color(0xFFFFC247);
     return LayoutBuilder(builder: (context, box) {
       final width = box.maxWidth;
-      final left = from / totalMs * width;
-      final right = math.max(left + 2 * grip, to / totalMs * width);
+      final left = ((from - viewStart) / viewSpan * width).clamp(0.0, width).toDouble();
+      final right = math.max(
+          left + 2 * grip, ((to - viewStart) / viewSpan * width).clamp(0.0, width).toDouble());
       // Listener reacts at the first touch, with no waiting for a drag to be recognized.
+      // One finger moves the frame or its edges; two fingers zoom the strip.
       return Listener(
         behavior: HitTestBehavior.opaque,
-        onPointerDown: (e) => dragStart(e.localPosition.dx, left, right),
-        onPointerMove: (e) => dragMove(e.delta.dx, width),
-        onPointerUp: (_) => endDrag(),
-        onPointerCancel: (_) => endDrag(),
+        onPointerDown: (e) {
+          touches[e.pointer] = e.localPosition;
+          if (touches.length == 1) {
+            dragStart(e.localPosition.dx, left, right);
+          } else if (touches.length == 2) {
+            endDrag();
+            final p = touches.values.toList();
+            pinchDist = math.max(1.0, (p[0] - p[1]).distance);
+            pinchSpan = viewSpan;
+          }
+        },
+        onPointerMove: (e) {
+          touches[e.pointer] = e.localPosition;
+          if (touches.length >= 2) {
+            final p = touches.values.toList();
+            final now = math.max(1.0, (p[0] - p[1]).distance);
+            setView(pinchSpan * pinchDist / now);
+          } else {
+            dragMove(e.delta.dx, width);
+          }
+        },
+        onPointerUp: (e) {
+          touches.remove(e.pointer);
+          endDrag();
+        },
+        onPointerCancel: (e) {
+          touches.remove(e.pointer);
+          endDrag();
+        },
         child: SizedBox(
           height: height + 12,
           child: Stack(
@@ -2308,11 +2405,15 @@ class _TrimPageState extends State<TrimPage> {
                   borderRadius: BorderRadius.circular(6),
                   child: Row(
                     children: [
-                      for (final f in frames)
+                      for (var i = 0; i < stripFrames; i++)
                         Expanded(
-                          child: f == null
+                          child: frameFor(viewStart + viewSpan * (i + 0.5) / stripFrames) == null
                               ? const ColoredBox(color: Color(0xFF222222), child: SizedBox.expand())
-                              : Image.memory(f, fit: BoxFit.cover, height: height, gaplessPlayback: true),
+                              : Image.memory(
+                                  frameFor(viewStart + viewSpan * (i + 0.5) / stripFrames)!,
+                                  fit: BoxFit.cover,
+                                  height: height,
+                                  gaplessPlayback: true),
                         ),
                     ],
                   ),
@@ -2367,7 +2468,7 @@ class _TrimPageState extends State<TrimPage> {
               ValueListenableBuilder<double>(
                 valueListenable: head,
                 builder: (_, at, __) {
-                  final x = (at / totalMs * width).clamp(left, right).toDouble();
+                  final x = ((at - viewStart) / viewSpan * width).clamp(left, right).toDouble();
                   return Positioned(
                     left: x - 1,
                     width: 2,
@@ -2447,8 +2548,26 @@ class _TrimPageState extends State<TrimPage> {
                     textDirection: TextDirection.ltr,
                     child: ready ? strip(boundedStart, boundedEnd) : const SizedBox(height: 76),
                   ),
-                  const SizedBox(height: 6),
-                  const Text('اسحب طرفي الإطار الأصفر لاختيار البداية والنهاية، أو اسحب وسطه لتحريك المقطع.',
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      IconButton(
+                        tooltip: 'تصغير',
+                        onPressed: ready && viewSpan < totalMs - 1
+                            ? () => setView(viewSpan * 1.8)
+                            : null,
+                        icon: const Icon(Icons.zoom_out, color: Colors.white),
+                      ),
+                      Text('تكبير ×' + (totalMs / viewSpan).toStringAsFixed(1),
+                          style: const TextStyle(color: Colors.white70, fontSize: 13)),
+                      IconButton(
+                        tooltip: 'تكبير',
+                        onPressed: ready ? () => setView(viewSpan / 1.8) : null,
+                        icon: const Icon(Icons.zoom_in, color: Colors.white),
+                      ),
+                    ],
+                  ),
+                  const Text('اسحب طرفي الإطار الأصفر لاختيار البداية والنهاية، أو اسحب وسطه لتحريك المقطع. للتكبير: أصبعان على الشريط أو الزرين.',
                       textAlign: TextAlign.center,
                       style: TextStyle(color: Colors.white70, fontSize: 12)),
                 ],
@@ -7376,13 +7495,13 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
       typers.clear();
       for (final d in snap.docs) {
         final from = '${d.data()['from']}';
-        if (from != me) typers[from] = now.add(const Duration(seconds: 7));
+        if (from != me) typers[from] = now.add(const Duration(seconds: 5));
       }
       if (mounted) setState(() {});
       typingExpiry?.cancel();
       if (typers.isNotEmpty) {
         // If the other phone stops writing without clearing it, hide it after a few seconds.
-        typingExpiry = Timer(const Duration(seconds: 7), () {
+        typingExpiry = Timer(const Duration(seconds: 5), () {
           typers.clear();
           if (mounted) setState(() {});
         });
@@ -7397,7 +7516,7 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
       return;
     }
     final now = DateTime.now().millisecondsSinceEpoch;
-    if (now - lastTypingWrite > 3000) {
+    if (now - lastTypingWrite > 1800) {
       lastTypingWrite = now;
       typingSent = true;
       typingRef.set({
@@ -7408,7 +7527,7 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
       }).catchError((Object _) {});
     }
     typingStop?.cancel();
-    typingStop = Timer(const Duration(seconds: 5), stopTyping);
+    typingStop = Timer(const Duration(milliseconds: 2500), stopTyping);
   }
 
   void stopTyping() {
