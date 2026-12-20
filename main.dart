@@ -5,6 +5,7 @@ import 'dart:math' as math;
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:crypto/crypto.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:file_selector/file_selector.dart';
@@ -874,28 +875,57 @@ class _ProfilePageState extends State<ProfilePage> {
         return say('لا يمكن تغيير الاسم الآن، المتبقي ${left.inDays + 1} يوم');
       }
     }
-    final input = TextEditingController(text: '${data['name'] ?? ''}');
-    final name = await showDialog<String>(
+    final full = '${data['name'] ?? ''}'.trim();
+    final cut = full.indexOf(' ');
+    final firstInput =
+        TextEditingController(text: '${data['first'] ?? (cut < 0 ? full : full.substring(0, cut))}');
+    final lastInput = TextEditingController(
+        text: '${data['last'] ?? (cut < 0 ? '' : full.substring(cut + 1).trim())}');
+    final done = await showDialog<bool>(
       context: context,
       builder: (dialog) => AlertDialog(
         title: const Text('اسمك الجديد ✏️'),
-        content: TextField(
-          controller: input,
-          autofocus: true,
-          maxLength: 30,
-          decoration: const InputDecoration(helperText: 'يمكنك تغييره مرة كل أسبوعين'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            TextField(
+              controller: firstInput,
+              autofocus: true,
+              maxLength: 20,
+              decoration: const InputDecoration(labelText: 'الاسم الأول'),
+            ),
+            TextField(
+              controller: lastInput,
+              maxLength: 20,
+              decoration: const InputDecoration(
+                  labelText: 'الاسم الأخير', helperText: 'يمكنك تغييره مرة كل أسبوعين'),
+            ),
+          ],
         ),
         actions: [
           TextButton(onPressed: () => Navigator.pop(dialog), child: const Text('إلغاء')),
-          FilledButton(
-              onPressed: () => Navigator.pop(dialog, input.text.trim()), child: const Text('حفظ')),
+          FilledButton(onPressed: () => Navigator.pop(dialog, true), child: const Text('حفظ')),
         ],
       ),
     );
-    if (name == null || name.isEmpty || name == data['name']) return;
+    final first = firstInput.text.trim();
+    final family = lastInput.text.trim();
+    firstInput.dispose();
+    lastInput.dispose();
+    if (done != true || first.isEmpty || family.isEmpty) {
+      if (done == true) say('اكتب الاسم الأول والأخير');
+      return;
+    }
+    final name = '$first $family';
+    if (name == data['name']) return;
     try {
-      await mine.update(
-          {'name': name, 'search': searchKey(name), 'nameAt': FieldValue.serverTimestamp()});
+      await mine.update({
+        'name': name,
+        'first': first,
+        'last': family,
+        'search': searchKey(name),
+        'nameAt': FieldValue.serverTimestamp()
+      });
       await user.updateDisplayName(name);
       await db.collection('emails').doc(user.email!.toLowerCase()).set({'uid': user.uid, 'name': name});
       final friends = await mine.collection('friends').get();
@@ -905,6 +935,87 @@ class _ProfilePageState extends State<ProfilePage> {
         } catch (_) {}
       }
       say('أهلاً بك يا $name 🤝');
+    } on FirebaseException catch (e) {
+      say('تعذر التنفيذ: ${e.code}');
+    }
+  }
+
+  Future<void> changeNickname(String current) async {
+    final messenger = ScaffoldMessenger.of(context);
+    final input = TextEditingController(text: current);
+    final value = await showDialog<String>(
+      context: context,
+      builder: (dialog) => AlertDialog(
+        title: const Text('لقبك ✨'),
+        content: TextField(
+          controller: input,
+          autofocus: true,
+          maxLength: 24,
+          decoration: const InputDecoration(
+            helperText: 'يظهر تحت اسمك في ملفك الشخصي. اتركه فارغاً لحذفه.',
+            helperMaxLines: 2,
+          ),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(dialog), child: const Text('إلغاء')),
+          FilledButton(
+              onPressed: () => Navigator.pop(dialog, input.text.trim()),
+              child: const Text('حفظ')),
+        ],
+      ),
+    );
+    input.dispose();
+    if (value == null || value == current) return;
+    try {
+      await mine.set(
+          {'nickname': value.isEmpty ? FieldValue.delete() : value}, SetOptions(merge: true));
+      messenger.showSnackBar(SnackBar(content: Text(value.isEmpty ? 'تم حذف اللقب' : 'تم حفظ اللقب ✨')));
+    } on FirebaseException catch (e) {
+      messenger.showSnackBar(SnackBar(content: Text('تعذر التنفيذ: ${e.code}')));
+    }
+  }
+
+  Future<void> changePhone() async {
+    final messenger = ScaffoldMessenger.of(context);
+    void say(String text) => messenger.showSnackBar(SnackBar(content: Text(text)));
+    String current = '';
+    try {
+      current =
+          '${(await mine.collection('private').doc('info').get()).data()?['phone'] ?? ''}';
+    } catch (_) {}
+    if (!mounted) return;
+    final input = TextEditingController(text: current);
+    final value = await showDialog<String>(
+      context: context,
+      builder: (dialog) => AlertDialog(
+        title: const Text('رقم الهاتف 📞'),
+        content: TextField(
+          controller: input,
+          autofocus: true,
+          keyboardType: TextInputType.phone,
+          textDirection: TextDirection.ltr,
+          decoration: const InputDecoration(
+            hintText: '07XXXXXXXX',
+            helperText: 'لا يظهر لأحد، يُستخدم فقط ليجدك أصدقاؤك. اتركه فارغاً لحذفه.',
+            helperMaxLines: 3,
+          ),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(dialog), child: const Text('إلغاء')),
+          FilledButton(
+              onPressed: () => Navigator.pop(dialog, input.text.trim()),
+              child: const Text('حفظ')),
+        ],
+      ),
+    );
+    input.dispose();
+    if (value == null) return;
+    if (value.isNotEmpty && normalizePhone(value).isEmpty) return say('رقم الهاتف غير صحيح');
+    try {
+      await savePhone(user.uid, value);
+      say(value.isEmpty ? 'تم حذف الرقم' : 'تم حفظ الرقم ✅');
+    } on StateError catch (_) {
+      say('هذا الرقم مسجّل لحساب آخر');
     } on FirebaseException catch (e) {
       say('تعذر التنفيذ: ${e.code}');
     }
@@ -990,6 +1101,8 @@ class _ProfilePageState extends State<ProfilePage> {
                   Text('${data?['name'] ?? shown}',
                       textAlign: TextAlign.center,
                       style: const TextStyle(fontSize: 26, fontWeight: FontWeight.bold)),
+                  if ('${data?['nickname'] ?? ''}'.isNotEmpty)
+                    NicknameTag('${data!['nickname']}'),
                   if ('${data?['bio'] ?? ''}'.isNotEmpty)
                     Text('${data!['bio']}',
                         textAlign: TextAlign.center,
@@ -1010,6 +1123,16 @@ class _ProfilePageState extends State<ProfilePage> {
                     onPressed: data == null ? null : () => changeName(data),
                     icon: const Icon(Icons.edit, size: 18),
                     label: const Text('تغيير الاسم'),
+                  ),
+                  TextButton.icon(
+                    onPressed: data == null ? null : () => changeNickname('${data['nickname'] ?? ''}'),
+                    icon: const Icon(Icons.auto_awesome, size: 18),
+                    label: const Text('اللقب'),
+                  ),
+                  TextButton.icon(
+                    onPressed: changePhone,
+                    icon: const Icon(Icons.phone_outlined, size: 18),
+                    label: const Text('رقم الهاتف'),
                   ),
                 ],
               );
@@ -1246,6 +1369,18 @@ class _GateState extends State<Gate> {
               await me.set({'name': name, 'search': searchKey(name)}, SetOptions(merge: true));
             }
             await db.collection('emails').doc(email).set({'uid': uid, 'name': name});
+            if (PendingProfile.first.isNotEmpty) {
+              await me.set({'first': PendingProfile.first, 'last': PendingProfile.last},
+                  SetOptions(merge: true));
+            }
+            if (PendingProfile.phone.isNotEmpty) {
+              try {
+                await savePhone(uid, PendingProfile.phone);
+              } catch (_) {}
+            }
+            PendingProfile.first = '';
+            PendingProfile.last = '';
+            PendingProfile.phone = '';
           } catch (_) {}
         }());
         ready = true;
@@ -1350,6 +1485,8 @@ class AuthPage extends StatefulWidget {
 
 class _AuthPageState extends State<AuthPage> {
   final name = TextEditingController();
+  final last = TextEditingController();
+  final phone = TextEditingController();
   final email = TextEditingController();
   final password = TextEditingController();
   bool register = true;
@@ -1357,9 +1494,13 @@ class _AuthPageState extends State<AuthPage> {
 
   Future<void> submit() async {
     final messenger = ScaffoldMessenger.of(context);
-    final n = name.text.trim();
-    if (register && n.isEmpty) {
-      messenger.showSnackBar(const SnackBar(content: Text('ما اسمك؟')));
+    final n = '${name.text.trim()} ${last.text.trim()}'.trim();
+    if (register && (name.text.trim().isEmpty || last.text.trim().isEmpty)) {
+      messenger.showSnackBar(const SnackBar(content: Text('اكتب اسمك الأول والأخير')));
+      return;
+    }
+    if (register && phone.text.trim().isNotEmpty && normalizePhone(phone.text).isEmpty) {
+      messenger.showSnackBar(const SnackBar(content: Text('رقم الهاتف غير صحيح')));
       return;
     }
     setState(() => busy = true);
@@ -1368,6 +1509,9 @@ class _AuthPageState extends State<AuthPage> {
       if (register) {
         final result = await auth.createUserWithEmailAndPassword(
             email: email.text.trim(), password: password.text);
+        PendingProfile.first = name.text.trim();
+        PendingProfile.last = last.text.trim();
+        PendingProfile.phone = phone.text.trim();
         await result.user!.updateDisplayName(n);
       } else {
         await auth.signInWithEmailAndPassword(
@@ -1382,19 +1526,22 @@ class _AuthPageState extends State<AuthPage> {
   @override
   void dispose() {
     name.dispose();
+    last.dispose();
+    phone.dispose();
     email.dispose();
     password.dispose();
     super.dispose();
   }
 
   Widget field(TextEditingController c, String label,
-      {bool secret = false, TextInputType? type}) {
+      {bool secret = false, TextInputType? type, Iterable<String>? hints}) {
     return Padding(
       padding: const EdgeInsets.only(bottom: 12),
       child: TextField(
         controller: c,
         obscureText: secret,
         keyboardType: type,
+        autofillHints: hints,
         decoration: InputDecoration(
           labelText: label,
           filled: true,
@@ -1417,9 +1564,34 @@ class _AuthPageState extends State<AuthPage> {
               children: [
                 const Center(child: Logo(size: 130)),
                 const SizedBox(height: 20),
-                if (register) field(name, 'الاسم'),
-                field(email, 'البريد الإلكتروني', type: TextInputType.emailAddress),
-                field(password, 'كلمة المرور (٦ خانات على الأقل)', secret: true),
+                AutofillGroup(
+                  child: Column(
+                    children: [
+                      if (register) ...[
+                        Row(
+                          children: [
+                            Expanded(
+                                child: field(name, 'الاسم الأول',
+                                    hints: const [AutofillHints.givenName])),
+                            const SizedBox(width: 10),
+                            Expanded(
+                                child: field(last, 'الاسم الأخير',
+                                    hints: const [AutofillHints.familyName])),
+                          ],
+                        ),
+                      ],
+                      field(email, 'البريد الإلكتروني',
+                          type: TextInputType.emailAddress,
+                          hints: const [AutofillHints.email]),
+                      if (register)
+                        field(phone, 'رقم الهاتف (اختياري)',
+                            type: TextInputType.phone, hints: const [AutofillHints.telephoneNumber]),
+                      field(password, 'كلمة المرور (٦ خانات على الأقل)',
+                          secret: true,
+                          hints: [register ? AutofillHints.newPassword : AutofillHints.password]),
+                    ],
+                  ),
+                ),
                 const SizedBox(height: 8),
                 FilledButton(
                   onPressed: busy ? null : submit,
@@ -3402,6 +3574,280 @@ void soon(BuildContext context, String what) {
   ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('$what قريباً 🚧')));
 }
 
+// Phone numbers are never stored as they are: only a one-way code of the number,
+// used to find the same person in somebody's contacts.
+String normalizePhone(String raw) {
+  var d = raw.replaceAll(RegExp(r'[^0-9]'), '');
+  if (d.startsWith('00')) d = d.substring(2);
+  // A local Jordanian number such as 0791234567.
+  if (d.startsWith('0') && d.length == 10) d = '962${d.substring(1)}';
+  return d.length < 8 ? '' : d;
+}
+
+String phoneHash(String normalized) =>
+    sha256.convert(utf8.encode('walak|$normalized')).toString();
+
+class PendingProfile {
+  static String first = '';
+  static String last = '';
+  static String phone = '';
+}
+
+// Saves (or removes, when empty) the number that lets friends find this account.
+Future<void> savePhone(String uid, String raw) async {
+  final info = db.collection('users').doc(uid).collection('private').doc('info');
+  final old = (await info.get()).data()?['hash'] as String?;
+  final number = normalizePhone(raw);
+  if (number.isEmpty) {
+    if (old != null) {
+      try {
+        await db.collection('phones').doc(old).delete();
+      } catch (_) {}
+    }
+    await info.set({'phone': FieldValue.delete(), 'hash': FieldValue.delete()},
+        SetOptions(merge: true));
+    return;
+  }
+  final hash = phoneHash(number);
+  final claim = (await db.collection('phones').doc(hash).get()).data();
+  if (claim != null && claim['uid'] != uid) throw StateError('phone-taken');
+  await db.collection('phones').doc(hash).set({'uid': uid});
+  if (old != null && old != hash) {
+    try {
+      await db.collection('phones').doc(old).delete();
+    } catch (_) {}
+  }
+  await info.set({'phone': number, 'hash': hash}, SetOptions(merge: true));
+}
+
+Future<void> addFriendTo(String other, String name) async {
+  final me = FirebaseAuth.instance.currentUser!.uid;
+  final myName = (await db.collection('users').doc(me).get()).data()!['name'];
+  final batch = db.batch();
+  batch.set(friendDoc(me, other), {'name': name, 'status': 'sent'});
+  batch.set(friendDoc(other, me), {'name': myName, 'status': 'incoming'});
+  await batch.commit();
+  unawaited(server('notify', {'to': other}));
+}
+
+class FoundContact {
+  FoundContact(this.contact, this.uid, this.appName);
+  final String contact;
+  final String uid;
+  final String appName;
+  String state = 'none'; // none, friend, pending
+}
+
+// Finds which of the phone's contacts already use the app, and invites the others.
+class ContactsFinderPage extends StatefulWidget {
+  const ContactsFinderPage({super.key});
+
+  @override
+  State<ContactsFinderPage> createState() => _ContactsFinderPageState();
+}
+
+class _ContactsFinderPageState extends State<ContactsFinderPage> {
+  final me = FirebaseAuth.instance.currentUser!.uid;
+  bool loading = true;
+  bool denied = false;
+  String progress = '';
+  final onApp = <FoundContact>[];
+  final others = <(String, String)>[];
+
+  @override
+  void initState() {
+    super.initState();
+    scan();
+  }
+
+  void show(String text) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(text)));
+  }
+
+  Future<void> scan() async {
+    setState(() {
+      loading = true;
+      denied = false;
+    });
+    List<dynamic>? raw;
+    try {
+      raw = await native.invokeMethod<List<dynamic>>('contacts');
+    } catch (error) {
+      debugPrint('Could not read contacts: $error');
+    }
+    if (!mounted) return;
+    if (raw == null) {
+      setState(() {
+        loading = false;
+        denied = true;
+      });
+      return;
+    }
+    final byNumber = <String, String>{};
+    String mine = '';
+    try {
+      mine = '${(await db.collection('users').doc(me).collection('private').doc('info').get()).data()?['phone'] ?? ''}';
+    } catch (_) {}
+    for (final item in raw) {
+      final map = Map<String, dynamic>.from(item as Map);
+      final number = normalizePhone('${map['phone']}');
+      if (number.isEmpty || number == mine) continue;
+      byNumber.putIfAbsent(number, () => '${map['name']}');
+    }
+    final friends = <String, String>{};
+    try {
+      final snap = await db.collection('users').doc(me).collection('friends').get();
+      for (final f in snap.docs) {
+        friends[f.id] = '${f.data()['status']}';
+      }
+    } catch (_) {}
+    final numbers = byNumber.keys.take(500).toList();
+    final seen = <String>{};
+    final found = <FoundContact>[];
+    for (var i = 0; i < numbers.length; i += 15) {
+      final part = numbers.sublist(i, math.min(i + 15, numbers.length));
+      await Future.wait([
+        for (final n in part)
+          () async {
+            try {
+              final claim = (await db.collection('phones').doc(phoneHash(n)).get()).data();
+              final uid = claim?['uid'] as String?;
+              if (uid == null || uid == me || !seen.add(uid)) return;
+              final user = (await db.collection('users').doc(uid).get()).data();
+              if (user == null) return;
+              final item = FoundContact(byNumber[n]!, uid, '${user['name'] ?? byNumber[n]}');
+              final status = friends[uid];
+              if (status == 'friend') item.state = 'friend';
+              if (status == 'sent' || status == 'incoming') item.state = 'pending';
+              if (status == 'blocked') return;
+              found.add(item);
+              byNumber.remove(n);
+            } catch (_) {}
+          }()
+      ]);
+      if (!mounted) return;
+      setState(() => progress = '${math.min(i + 15, numbers.length)} / ${numbers.length}');
+    }
+    if (!mounted) return;
+    final rest = [for (final e in byNumber.entries) (e.value, e.key)]
+      ..sort((a, b) => a.$1.compareTo(b.$1));
+    setState(() {
+      onApp
+        ..clear()
+        ..addAll(found);
+      others
+        ..clear()
+        ..addAll(rest);
+      loading = false;
+    });
+  }
+
+  Future<void> add(FoundContact c) async {
+    try {
+      await addFriendTo(c.uid, c.appName);
+      if (mounted) setState(() => c.state = 'pending');
+      show('تم إرسال الطلب 🕊️');
+    } on FirebaseException catch (e) {
+      show('تعذر التنفيذ: ${e.code}');
+    }
+  }
+
+  Future<void> invite(String number) async {
+    try {
+      await native.invokeMethod<void>('sms', {
+        'number': '+$number',
+        'body': 'تعال نتراسل على تطبيق «ولك الووو» 👋\nحمّل التطبيق من هنا:\n'
+            'https://github.com/oabumleeh-a11y/walak-alooo/releases/latest',
+      });
+    } catch (_) {
+      show('تعذر فتح الرسائل');
+    }
+  }
+
+  Widget head(String text) => Padding(
+        padding: const EdgeInsets.fromLTRB(16, 16, 16, 6),
+        child: Text(text,
+            style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w800, color: grey)),
+      );
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      backgroundColor: paper,
+      appBar: AppBar(title: const Text('اعثر على أصدقائك')),
+      body: loading
+          ? Center(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const CircularProgressIndicator(),
+                  const SizedBox(height: 12),
+                  Text(progress.isEmpty ? 'جارٍ قراءة جهات الاتصال...' : 'جارٍ البحث $progress'),
+                ],
+              ),
+            )
+          : denied
+              ? Center(
+                  child: Padding(
+                    padding: const EdgeInsets.all(28),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        const Text(
+                            'نحتاج إذن الوصول إلى جهات الاتصال لنعرف من أصدقائك يستخدم التطبيق.\n'
+                            'لا نحفظ أرقام جهات اتصالك، نقارن رمزاً مشفراً فقط.',
+                            textAlign: TextAlign.center,
+                            style: TextStyle(fontSize: 16, color: ink)),
+                        const SizedBox(height: 16),
+                        FilledButton(onPressed: scan, child: const Text('السماح والمحاولة مجدداً')),
+                      ],
+                    ),
+                  ),
+                )
+              : ListView(
+                  padding: const EdgeInsets.only(bottom: 30),
+                  children: [
+                    if (onApp.isNotEmpty) head('على «ولك الووو» (${onApp.length})'),
+                    for (final c in onApp)
+                      ListTile(
+                        leading: CircleAvatar(
+                          backgroundColor: memberColor(c.uid),
+                          child: Text(c.appName.isEmpty ? '؟' : c.appName.characters.first,
+                              style: const TextStyle(color: Colors.white)),
+                        ),
+                        title: Text(c.appName),
+                        subtitle: Text('في جهات اتصالك: ${c.contact}',
+                            style: const TextStyle(fontSize: 12)),
+                        trailing: c.state == 'friend'
+                            ? const Text('صديقك', style: TextStyle(color: grey))
+                            : c.state == 'pending'
+                                ? const Text('تم الطلب', style: TextStyle(color: grey))
+                                : FilledButton(onPressed: () => add(c), child: const Text('إضافة')),
+                      ),
+                    if (onApp.isEmpty)
+                      const Padding(
+                        padding: EdgeInsets.all(20),
+                        child: Text('لم نجد أحداً من جهات اتصالك على التطبيق بعد.',
+                            textAlign: TextAlign.center, style: TextStyle(color: grey)),
+                      ),
+                    if (others.isNotEmpty) head('ادعُ أصدقاءك (${others.length})'),
+                    for (final o in others)
+                      ListTile(
+                        leading: const CircleAvatar(
+                          backgroundColor: Color(0xFFE3EDF7),
+                          child: Icon(Icons.person, color: grey),
+                        ),
+                        title: Text(o.$1),
+                        trailing: OutlinedButton(
+                            onPressed: () => invite(o.$2), child: const Text('دعوة')),
+                      ),
+                  ],
+                ),
+    );
+  }
+}
+
 // Sends a copy of a message into another chat or group (forwarding).
 Future<void> forwardTo(String target, bool group, String summary,
     Map<String, dynamic> content, String myName) async {
@@ -3655,6 +4101,49 @@ class MarketPage extends StatelessWidget {
   }
 }
 
+// The title shown right under a person's name.
+class NicknameTag extends StatelessWidget {
+  const NicknameTag(this.text, {super.key});
+  final String text;
+
+  @override
+  Widget build(BuildContext context) {
+    const gold = [Color(0xFFFFE9A8), Color(0xFFFFC247), Color(0xFFFFE9A8)];
+    return Padding(
+      padding: const EdgeInsets.only(top: 7),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 5),
+        decoration: BoxDecoration(
+          gradient: const LinearGradient(colors: [Color(0xFF1B3A5C), Color(0xFF0E2238)]),
+          borderRadius: BorderRadius.circular(20),
+          border: Border.all(color: const Color(0xFFFFC247), width: 1.1),
+          boxShadow: const [BoxShadow(color: Color(0x33FFC247), blurRadius: 10)],
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Icon(Icons.auto_awesome, size: 13, color: Color(0xFFFFC247)),
+            const SizedBox(width: 7),
+            Flexible(
+              child: ShaderMask(
+                blendMode: BlendMode.srcIn,
+                shaderCallback: (r) => const LinearGradient(colors: gold).createShader(r),
+                child: Text(text,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                        fontSize: 14, fontWeight: FontWeight.w800, letterSpacing: 0.4)),
+              ),
+            ),
+            const SizedBox(width: 7),
+            const Icon(Icons.auto_awesome, size: 13, color: Color(0xFFFFC247)),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
 class PersonPage extends StatelessWidget {
   const PersonPage(this.contact, this.uid, {super.key});
   final Contact contact;
@@ -3730,9 +4219,11 @@ class PersonPage extends StatelessWidget {
                         color: navy,
                       ),
                     ),
+                    if ('${data?['nickname'] ?? ''}'.isNotEmpty)
+                      NicknameTag('${data!['nickname']}'),
                     if (username.isNotEmpty)
                       Padding(
-                        padding: const EdgeInsets.only(top: 4),
+                        padding: const EdgeInsets.only(top: 6),
                         child: Text('@$username', style: const TextStyle(color: grey)),
                       ),
                     if (bio.isNotEmpty)
@@ -5286,9 +5777,17 @@ class _NewChatPageState extends State<NewChatPage> {
                                 }),
                                 const Divider(height: 1, indent: 74, color: Color(0xFFEDF2F7)),
                                 action(Icons.person_add_alt_1_rounded, 'إضافة صديق جديد',
-                                    'ابحث بالاسم أو اسم المستخدم', () {
+                                    'ابحث بالاسم أو اسم المستخدم أو رقم الهاتف', () {
                                   Navigator.push(context,
                                       MaterialPageRoute(builder: (_) => const SearchPage()));
+                                }),
+                                const Divider(height: 1, indent: 74, color: Color(0xFFEDF2F7)),
+                                action(Icons.contacts_rounded, 'اعثر على أصدقائك',
+                                    'من جهات الاتصال في جوالك', () {
+                                  Navigator.push(
+                                      context,
+                                      MaterialPageRoute(
+                                          builder: (_) => const ContactsFinderPage()));
                                 }),
                               ],
                             ),
@@ -6024,7 +6523,18 @@ class _SearchPageState extends State<SearchPage> {
     var note = '';
     final jobs = <Future<void>>[];
     if (isPhone) {
-      note = 'البحث برقم الهاتف سيتاح لاحقاً بعد إعداد التحقق 🔒';
+      jobs.add(() async {
+        try {
+          final claim =
+              (await db.collection('phones').doc(phoneHash(normalizePhone(raw))).get()).data();
+          final uid = claim?['uid'] as String?;
+          if (uid == null) return;
+          final data = (await db.collection('users').doc(uid).get()).data();
+          if (data == null) return;
+          found[uid] = '${data['name'] ?? ''}';
+          bios[uid] = '${data['bio'] ?? ''}';
+        } catch (_) {}
+      }());
     } else {
       final username = raw.startsWith('@') ? raw.substring(1).toLowerCase() : raw.toLowerCase();
       if (validUsername(username)) {
