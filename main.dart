@@ -2126,7 +2126,7 @@ class _TrimPageState extends State<TrimPage> {
   double totalMs = 1;
   double startMs = 0;
   double endMs = 1;
-  static const stripFrames = 8;
+  static const stripFrames = 10;
   final List<Uint8List?> frames = List<Uint8List?>.filled(stripFrames, null);
   final head = ValueNotifier<double>(0);
   int dragging = 0;
@@ -2224,22 +2224,36 @@ class _TrimPageState extends State<TrimPage> {
       startMs = nextStart;
       endMs = nextEnd;
     });
+  }
+
+  bool seekBusy = false;
+
+  // While dragging, the picture follows the handle, without piling up seeks.
+  void previewAt(double ms) {
+    if (seekBusy || !video.value.isInitialized) return;
+    seekBusy = true;
+    video.seekTo(Duration(milliseconds: ms.round())).whenComplete(() => seekBusy = false);
+  }
+
+  void endDrag() {
+    if (dragging == 0) return;
+    dragging = 0;
     unawaited(video.seekTo(Duration(milliseconds: startMs.round())));
-    if (!video.value.isPlaying) unawaited(video.play());
+    unawaited(video.play());
   }
 
   void dragStart(double x, double left, double right) {
-    final nearLeft = (x - left).abs();
-    final nearRight = (x - right).abs();
-    if (nearLeft <= 32 && nearLeft <= nearRight) {
+    final zone = math.min(30.0, (right - left) / 3);
+    if (x >= left - 26 && x <= left + zone) {
       dragging = 1;
-    } else if (nearRight <= 32) {
+    } else if (x >= right - zone && x <= right + 26) {
       dragging = 2;
     } else if (x > left && x < right) {
       dragging = 3;
     } else {
       dragging = 0;
     }
+    if (dragging != 0 && video.value.isPlaying) unawaited(video.pause());
   }
 
   void dragMove(double dx, double width) {
@@ -2261,22 +2275,25 @@ class _TrimPageState extends State<TrimPage> {
       }
       changeRange(RangeValues(a, b));
     }
+    if (dragging != 0) previewAt(dragging == 2 ? math.max(startMs, endMs - 150) : startMs);
   }
 
   // Pictures of the video with a bright frame around the part that will be kept.
   Widget strip(double from, double to) {
     const height = 64.0;
-    const grip = 12.0;
+    const grip = 18.0;
     const frame = Color(0xFFFFC247);
     return LayoutBuilder(builder: (context, box) {
       final width = box.maxWidth;
       final left = from / totalMs * width;
       final right = math.max(left + 2 * grip, to / totalMs * width);
-      return GestureDetector(
+      // Listener reacts at the first touch, with no waiting for a drag to be recognized.
+      return Listener(
         behavior: HitTestBehavior.opaque,
-        onPanStart: (d) => dragStart(d.localPosition.dx, left, right),
-        onPanUpdate: (d) => dragMove(d.delta.dx, width),
-        onPanEnd: (_) => dragging = 0,
+        onPointerDown: (e) => dragStart(e.localPosition.dx, left, right),
+        onPointerMove: (e) => dragMove(e.delta.dx, width),
+        onPointerUp: (_) => endDrag(),
+        onPointerCancel: (_) => endDrag(),
         child: SizedBox(
           height: height + 12,
           child: Stack(
