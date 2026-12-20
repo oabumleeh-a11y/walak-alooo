@@ -1954,10 +1954,15 @@ class _TrimPageState extends State<TrimPage> {
   double totalMs = 1;
   double startMs = 0;
   double endMs = 1;
+  static const stripFrames = 8;
+  final List<Uint8List?> frames = List<Uint8List?>.filled(stripFrames, null);
+  final head = ValueNotifier<double>(0);
+  int dragging = 0;
 
   double get maxWindowMs => widget.seconds * 1000.0;
 
   void loop() {
+    if (video.value.isInitialized) head.value = video.value.position.inMilliseconds.toDouble();
     if (!video.value.isInitialized || !video.value.isPlaying) return;
     final at = video.value.position.inMilliseconds;
     if (at >= endMs.round()) {
@@ -1979,12 +1984,28 @@ class _TrimPageState extends State<TrimPage> {
       });
       video.setLooping(false);
       video.play();
+      unawaited(loadFrames());
     }).catchError((_) {});
+  }
+
+  // A few small pictures along the video, so the strip shows what is where.
+  Future<void> loadFrames() async {
+    for (var i = 0; i < stripFrames; i++) {
+      final at = (totalMs * (i + 0.5) / stripFrames).round();
+      try {
+        final info =
+            await native.invokeMapMethod<String, dynamic>('info', {'path': widget.file.path, 'at': at});
+        final picture = info?['thumb'] as Uint8List?;
+        if (!mounted) return;
+        setState(() => frames[i] = picture);
+      } catch (_) {}
+    }
   }
 
   @override
   void dispose() {
     video.removeListener(loop);
+    head.dispose();
     video.dispose();
     super.dispose();
   }
@@ -2035,13 +2056,151 @@ class _TrimPageState extends State<TrimPage> {
     if (!video.value.isPlaying) unawaited(video.play());
   }
 
+  void dragStart(double x, double left, double right) {
+    final nearLeft = (x - left).abs();
+    final nearRight = (x - right).abs();
+    if (nearLeft <= 32 && nearLeft <= nearRight) {
+      dragging = 1;
+    } else if (nearRight <= 32) {
+      dragging = 2;
+    } else if (x > left && x < right) {
+      dragging = 3;
+    } else {
+      dragging = 0;
+    }
+  }
+
+  void dragMove(double dx, double width) {
+    final change = dx / width * totalMs;
+    if (dragging == 1) {
+      changeRange(RangeValues(startMs + change, endMs));
+    } else if (dragging == 2) {
+      changeRange(RangeValues(startMs, endMs + change));
+    } else if (dragging == 3) {
+      var a = startMs + change;
+      var b = endMs + change;
+      if (a < 0) {
+        b -= a;
+        a = 0;
+      }
+      if (b > totalMs) {
+        a -= b - totalMs;
+        b = totalMs;
+      }
+      changeRange(RangeValues(a, b));
+    }
+  }
+
+  // Pictures of the video with a bright frame around the part that will be kept.
+  Widget strip(double from, double to) {
+    const height = 64.0;
+    const grip = 12.0;
+    const frame = Color(0xFFFFC247);
+    return LayoutBuilder(builder: (context, box) {
+      final width = box.maxWidth;
+      final left = from / totalMs * width;
+      final right = math.max(left + 2 * grip, to / totalMs * width);
+      return GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onPanStart: (d) => dragStart(d.localPosition.dx, left, right),
+        onPanUpdate: (d) => dragMove(d.delta.dx, width),
+        onPanEnd: (_) => dragging = 0,
+        child: SizedBox(
+          height: height + 12,
+          child: Stack(
+            clipBehavior: Clip.none,
+            children: [
+              Positioned(
+                left: 0,
+                right: 0,
+                top: 6,
+                height: height,
+                child: ClipRRect(
+                  borderRadius: BorderRadius.circular(6),
+                  child: Row(
+                    children: [
+                      for (final f in frames)
+                        Expanded(
+                          child: f == null
+                              ? const ColoredBox(color: Color(0xFF222222), child: SizedBox.expand())
+                              : Image.memory(f, fit: BoxFit.cover, height: height, gaplessPlayback: true),
+                        ),
+                    ],
+                  ),
+                ),
+              ),
+              Positioned(
+                left: 0,
+                width: left,
+                top: 6,
+                height: height,
+                child: const ColoredBox(color: Color(0xB3000000)),
+              ),
+              Positioned(
+                left: right,
+                right: 0,
+                top: 6,
+                height: height,
+                child: const ColoredBox(color: Color(0xB3000000)),
+              ),
+              Positioned(
+                left: left,
+                width: right - left,
+                top: 3,
+                height: height + 6,
+                child: Container(
+                  decoration: BoxDecoration(
+                    border: Border.all(color: frame, width: 3),
+                    borderRadius: BorderRadius.circular(8),
+                  ),
+                ),
+              ),
+              for (final x in [left, right - grip])
+                Positioned(
+                  left: x,
+                  width: grip,
+                  top: 3,
+                  height: height + 6,
+                  child: Container(
+                    decoration: BoxDecoration(
+                      color: frame,
+                      borderRadius: BorderRadius.circular(6),
+                    ),
+                    child: const Center(
+                      child: SizedBox(
+                        width: 2,
+                        height: 22,
+                        child: ColoredBox(color: Color(0xFF8A6200)),
+                      ),
+                    ),
+                  ),
+                ),
+              ValueListenableBuilder<double>(
+                valueListenable: head,
+                builder: (_, at, __) {
+                  final x = (at / totalMs * width).clamp(left, right).toDouble();
+                  return Positioned(
+                    left: x - 1,
+                    width: 2,
+                    top: 0,
+                    height: height + 12,
+                    child: const ColoredBox(color: Colors.white),
+                  );
+                },
+              ),
+            ],
+          ),
+        ),
+      );
+    });
+  }
+
   @override
   Widget build(BuildContext context) {
     final ready = video.value.isInitialized;
     final boundedStart = startMs.clamp(0.0, totalMs).toDouble();
     final boundedEnd = endMs.clamp(boundedStart + 1.0, totalMs).toDouble();
     final selectedMs = boundedEnd - boundedStart;
-    final divisions = math.max(1, (totalMs / 250).round());
 
     return Scaffold(
       backgroundColor: Colors.black,
@@ -2094,20 +2253,14 @@ class _TrimPageState extends State<TrimPage> {
                     'المدة المختارة: ' + (selectedMs / 1000).toStringAsFixed(1) + ' ثانية',
                     style: const TextStyle(color: Colors.white70, fontSize: 13),
                   ),
+                  const SizedBox(height: 10),
                   Directionality(
                     textDirection: TextDirection.ltr,
-                    child: RangeSlider(
-                      values: RangeValues(boundedStart, boundedEnd),
-                      min: 0,
-                      max: math.max(totalMs, 2.0),
-                      divisions: divisions,
-                      labels: RangeLabels(clock(boundedStart), clock(boundedEnd)),
-                      activeColor: blue,
-                      inactiveColor: Colors.white30,
-                      onChanged: ready ? changeRange : null,
-                    ),
+                    child: ready ? strip(boundedStart, boundedEnd) : const SizedBox(height: 76),
                   ),
-                  const Text('حرّك المؤشرين لاختيار بداية ونهاية المقطع.',
+                  const SizedBox(height: 6),
+                  const Text('اسحب طرفي الإطار الأصفر لاختيار البداية والنهاية، أو اسحب وسطه لتحريك المقطع.',
+                      textAlign: TextAlign.center,
                       style: TextStyle(color: Colors.white70, fontSize: 12)),
                 ],
               ),
