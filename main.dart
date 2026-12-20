@@ -7338,6 +7338,76 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
   bool serverSeen = false;
   bool tiredOfWaiting = false;
   late final StreamSubscription<DocumentSnapshot<Map<String, dynamic>>> reading;
+
+  // ---- "is typing..." ----
+  StreamSubscription<QuerySnapshot<Map<String, dynamic>>>? typingSub;
+  final Map<String, DateTime> typers = {};
+  Timer? typingExpiry;
+  Timer? typingStop;
+  int lastTypingWrite = 0;
+  bool typingSent = false;
+  DocumentReference<Map<String, dynamic>> get typingRef =>
+      db.collection('typing').doc('${me}_${widget.uid}');
+
+  void listenTyping() {
+    final base = db.collection('typing').where('to', isEqualTo: isGroup ? widget.uid : me);
+    final query = isGroup
+        ? base.where('group', isEqualTo: true)
+        : base.where('from', isEqualTo: widget.uid);
+    typingSub = query.snapshots().listen((snap) {
+      final now = DateTime.now();
+      typers.clear();
+      for (final d in snap.docs) {
+        final from = '${d.data()['from']}';
+        if (from != me) typers[from] = now.add(const Duration(seconds: 7));
+      }
+      if (mounted) setState(() {});
+      typingExpiry?.cancel();
+      if (typers.isNotEmpty) {
+        // If the other phone stops writing without clearing it, hide it after a few seconds.
+        typingExpiry = Timer(const Duration(seconds: 7), () {
+          typers.clear();
+          if (mounted) setState(() {});
+        });
+      }
+    }, onError: (_) {});
+  }
+
+  void typingChanged() {
+    final writing = input.text.trim().isNotEmpty;
+    if (!writing) {
+      stopTyping();
+      return;
+    }
+    final now = DateTime.now().millisecondsSinceEpoch;
+    if (now - lastTypingWrite > 3000) {
+      lastTypingWrite = now;
+      typingSent = true;
+      typingRef.set({
+        'from': me,
+        'to': widget.uid,
+        'group': isGroup,
+        'at': FieldValue.serverTimestamp(),
+      }).catchError((Object _) {});
+    }
+    typingStop?.cancel();
+    typingStop = Timer(const Duration(seconds: 5), stopTyping);
+  }
+
+  void stopTyping() {
+    typingStop?.cancel();
+    if (!typingSent) return;
+    typingSent = false;
+    lastTypingWrite = 0;
+    typingRef.delete().catchError((Object _) {});
+  }
+
+  String get typingText {
+    if (typers.isEmpty) return '';
+    if (!isGroup) return 'جارٍ الكتابة...';
+    final who = typers.keys.map(nameOf).toList();
+    return who.length == 1 ? '${who.first} يكتب...' : '${who.length} يكتبون...';
+  }
   late final StreamSubscription<void> finished;
   late final StreamSubscription<PlayerState> playbackStateChange;
   late final StreamSubscription<Duration> positionChanged;
@@ -7371,6 +7441,8 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
     WidgetsBinding.instance.addObserver(this);
     clearNotification();
     inputFocus.addListener(handleInputFocus);
+    input.addListener(typingChanged);
+    listenTyping();
     unawaited(loadComposerPreferences());
     unawaited(loadMsgPrefs());
     final ids = [me, widget.uid]..sort();
@@ -8122,6 +8194,10 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
     seenSub?.cancel();
     recorder.dispose();
     player.dispose();
+    input.removeListener(typingChanged);
+    stopTyping();
+    typingSub?.cancel();
+    typingExpiry?.cancel();
     inputFocus.removeListener(handleInputFocus);
     inputFocus.dispose();
     input.dispose();
@@ -10422,8 +10498,13 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
                                 Text('${g?['name'] ?? c.name}',
                                     overflow: TextOverflow.ellipsis,
                                     style: const TextStyle(fontSize: 18)),
-                                Text('$count أعضاء',
-                                    style: const TextStyle(fontSize: 12, color: grey)),
+                                Text(typingText.isNotEmpty ? typingText : '$count أعضاء',
+                                    style: TextStyle(
+                                        fontSize: 12,
+                                        color: typingText.isNotEmpty ? blue : grey,
+                                        fontWeight: typingText.isNotEmpty
+                                            ? FontWeight.w700
+                                            : FontWeight.normal)),
                               ],
                             );
                           }
@@ -10431,9 +10512,12 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
                           return Active(
                             widget.uid,
                             builder: (context, online, seen) {
-                              final note = online
-                                  ? 'نشط الآن'
-                                  : (seen != null ? activitySince(seen) : bio);
+                              final typing = typingText;
+                              final note = typing.isNotEmpty
+                                  ? typing
+                                  : online
+                                      ? 'نشط الآن'
+                                      : (seen != null ? activitySince(seen) : bio);
                               return Column(
                                 crossAxisAlignment: CrossAxisAlignment.start,
                                 children: [
@@ -10444,8 +10528,12 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
                                     Text(note,
                                         maxLines: 1,
                                         overflow: TextOverflow.ellipsis,
-                                        style: const TextStyle(
-                                            fontSize: 12, color: grey)),
+                                        style: TextStyle(
+                                            fontSize: 12,
+                                            color: typing.isNotEmpty ? blue : grey,
+                                            fontWeight: typing.isNotEmpty
+                                                ? FontWeight.w700
+                                                : FontWeight.normal)),
                                 ],
                               );
                             },
