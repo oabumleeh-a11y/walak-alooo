@@ -1086,9 +1086,13 @@ class _ProfilePageState extends State<ProfilePage> {
           Center(
             child: GestureDetector(
               onTap: busy ? null : changePhoto,
-              child: Avatar(
-                  Contact(shown.isEmpty ? '؟' : shown, '', '', 0, blue, false, uid: user.uid),
-                  radius: 70),
+              child: GoldRing(
+                child: ClipOval(
+                  child: Avatar(
+                      Contact(shown.isEmpty ? '؟' : shown, '', '', 0, blue, false, uid: user.uid),
+                      radius: 70),
+                ),
+              ),
             ),
           ),
           const SizedBox(height: 16),
@@ -1103,7 +1107,8 @@ class _ProfilePageState extends State<ProfilePage> {
                       style: const TextStyle(fontSize: 26, fontWeight: FontWeight.bold)),
                   if ('${data?['nickname'] ?? ''}'.isNotEmpty)
                     NicknameTag('${data!['nickname']}'),
-                  if ('${data?['bio'] ?? ''}'.isNotEmpty) BioQuote('${data!['bio']}'),
+                  if ('${data?['bio'] ?? ''}'.isNotEmpty)
+                    BioQuote('${data!['bio']}', divider: '${data['nickname'] ?? ''}'.isNotEmpty),
                   if ('${data?['username'] ?? ''}'.isNotEmpty)
                     Text('@${data!['username']}', style: const TextStyle(color: grey)),
                   TextButton.icon(
@@ -4315,30 +4320,98 @@ class _NicknameTagState extends State<NicknameTag> with SingleTickerProviderStat
   }
 }
 
-// The line a person writes under their name, shown as a quote.
+// The line a person writes under their name: gold quote marks and, under a title, a small
+// gold ornament that joins the two.
 class BioQuote extends StatelessWidget {
-  const BioQuote(this.text, {super.key});
+  const BioQuote(this.text, {super.key, this.onDark = false, this.divider = true});
   final String text;
+  final bool onDark;
+  final bool divider;
+
+  @override
+  Widget build(BuildContext context) {
+    const gold = Color(0xFFE0A21B);
+    Widget line(bool fadeOut) => Expanded(
+          child: Container(
+            height: 1.2,
+            decoration: BoxDecoration(
+              gradient: LinearGradient(
+                colors: fadeOut
+                    ? const [Color(0x00E0A21B), Color(0xFFE0A21B)]
+                    : const [Color(0xFFE0A21B), Color(0x00E0A21B)],
+              ),
+            ),
+          ),
+        );
+    return Padding(
+      padding: const EdgeInsets.only(top: 12),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (divider)
+            SizedBox(
+              width: 150,
+              child: Row(
+                children: [
+                  line(true),
+                  const SizedBox(width: 7),
+                  Transform.rotate(
+                    angle: 0.785398,
+                    child: Container(width: 6, height: 6, color: gold),
+                  ),
+                  const SizedBox(width: 7),
+                  line(false),
+                ],
+              ),
+            ),
+          Padding(
+            padding: EdgeInsets.only(top: divider ? 10 : 0, left: 10, right: 10),
+            child: Text.rich(
+              TextSpan(
+                children: [
+                  const TextSpan(text: '❝  ', style: TextStyle(color: gold, fontSize: 18)),
+                  TextSpan(text: text),
+                  const TextSpan(text: '  ❞', style: TextStyle(color: gold, fontSize: 18)),
+                ],
+                style: TextStyle(
+                    fontSize: 15.5,
+                    height: 1.6,
+                    color: onDark ? Colors.white : ink,
+                    fontStyle: FontStyle.italic),
+              ),
+              textAlign: TextAlign.center,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+// A thin gold ring around a profile picture.
+class GoldRing extends StatelessWidget {
+  const GoldRing({super.key, required this.child});
+  final Widget child;
 
   @override
   Widget build(BuildContext context) {
     return Container(
-      margin: const EdgeInsets.only(top: 14),
-      padding: const EdgeInsets.fromLTRB(14, 10, 14, 12),
-      decoration: BoxDecoration(
-        gradient: const LinearGradient(colors: [Color(0xFFF3F8FE), Color(0xFFFFFBF2)]),
-        borderRadius: BorderRadius.circular(18),
-        border: Border.all(color: const Color(0xFFE3ECF5)),
+      padding: const EdgeInsets.all(3),
+      decoration: const BoxDecoration(
+        shape: BoxShape.circle,
+        gradient: SweepGradient(colors: [
+          Color(0xFFFFE9A8),
+          Color(0xFFD99A1E),
+          Color(0xFFFFE9A8),
+          Color(0xFFD99A1E),
+          Color(0xFFFFE9A8),
+        ]),
+        boxShadow: [BoxShadow(color: Color(0x33D99A1E), blurRadius: 10)],
       ),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Icon(Icons.format_quote_rounded, size: 24, color: blue.withAlpha(140)),
-          Text(text,
-              textAlign: TextAlign.center,
-              style: const TextStyle(
-                  fontSize: 15.5, height: 1.55, color: ink, fontStyle: FontStyle.italic)),
-        ],
+      child: Container(
+        padding: const EdgeInsets.all(2.5),
+        decoration: const BoxDecoration(shape: BoxShape.circle, color: Colors.white),
+        child: child,
       ),
     );
   }
@@ -4408,7 +4481,7 @@ class PersonPage extends StatelessWidget {
                 ),
                 child: Column(
                   children: [
-                    ClipOval(child: Avatar(contact, radius: 58)),
+                    GoldRing(child: ClipOval(child: Avatar(contact, radius: 58))),
                     const SizedBox(height: 15),
                     Text(
                       name,
@@ -4426,7 +4499,8 @@ class PersonPage extends StatelessWidget {
                         padding: const EdgeInsets.only(top: 6),
                         child: Text('@$username', style: const TextStyle(color: grey)),
                       ),
-                    if (bio.isNotEmpty) BioQuote(bio),
+                    if (bio.isNotEmpty)
+                      BioQuote(bio, divider: '${data?['nickname'] ?? ''}'.isNotEmpty),
                   ],
                 ),
               ),
@@ -7531,56 +7605,59 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
   bool tiredOfWaiting = false;
   late final StreamSubscription<DocumentSnapshot<Map<String, dynamic>>> reading;
 
-  // ---- A welcome card with the friend's title and line, shown when the chat opens ----
+  // ---- A card with the friend's title and line that floats in when the chat opens ----
   Map<String, dynamic>? friendInfo;
   StreamSubscription<DocumentSnapshot<Map<String, dynamic>>>? infoSub;
   Timer? bannerTimer;
-  bool bannerOn = true;
+  Timer? bannerHide;
+  bool bannerShown = false;
 
   Widget profileBanner() {
     final nick = '${friendInfo?['nickname'] ?? ''}';
     final bio = '${friendInfo?['bio'] ?? ''}';
-    final show = bannerOn && !selecting && !searching && (nick.isNotEmpty || bio.isNotEmpty);
-    return AnimatedSize(
-      duration: const Duration(milliseconds: 380),
-      curve: Curves.easeOutCubic,
-      alignment: Alignment.topCenter,
-      child: !show
-          ? const SizedBox(width: double.infinity)
-          : GestureDetector(
-              onTap: () => setState(() => bannerOn = false),
+    final has = nick.isNotEmpty || bio.isNotEmpty;
+    final show = bannerShown && has && !selecting && !searching;
+    return Positioned(
+      top: 10,
+      left: 18,
+      right: 18,
+      child: IgnorePointer(
+        ignoring: !show,
+        child: AnimatedSlide(
+          offset: show ? Offset.zero : const Offset(0, -0.25),
+          duration: const Duration(milliseconds: 450),
+          curve: Curves.easeOutCubic,
+          child: AnimatedOpacity(
+            opacity: show ? 1 : 0,
+            duration: const Duration(milliseconds: 450),
+            curve: Curves.easeInOut,
+            child: GestureDetector(
+              onTap: () => setState(() => bannerShown = false),
               child: Container(
-                width: double.infinity,
-                margin: const EdgeInsets.fromLTRB(12, 8, 12, 2),
-                padding: const EdgeInsets.fromLTRB(14, 8, 14, 12),
+                padding: const EdgeInsets.fromLTRB(16, 8, 16, 14),
                 decoration: BoxDecoration(
                   gradient: const LinearGradient(
-                    colors: [Color(0xFF16385C), Color(0xFF0B1B2E)],
+                    colors: [Color(0xF2163A5E), Color(0xF20B1B2E)],
                     begin: Alignment.topRight,
                     end: Alignment.bottomLeft,
                   ),
-                  borderRadius: BorderRadius.circular(20),
-                  boxShadow: const [BoxShadow(color: Color(0x2A000000), blurRadius: 10)],
+                  borderRadius: BorderRadius.circular(22),
+                  border: Border.all(color: const Color(0x55FFC247)),
+                  boxShadow: const [BoxShadow(color: Color(0x40000000), blurRadius: 14)],
                 ),
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
                   children: [
                     if (nick.isNotEmpty) NicknameTag(nick, compact: true),
                     if (bio.isNotEmpty)
-                      Padding(
-                        padding: EdgeInsets.only(top: nick.isNotEmpty ? 9 : 2),
-                        child: Text('❝ $bio ❞',
-                            textAlign: TextAlign.center,
-                            style: const TextStyle(
-                                color: Colors.white70,
-                                fontSize: 14,
-                                height: 1.5,
-                                fontStyle: FontStyle.italic)),
-                      ),
+                      BioQuote(bio, onDark: true, divider: nick.isNotEmpty),
                   ],
                 ),
               ),
             ),
+          ),
+        ),
+      ),
     );
   }
 
@@ -7692,8 +7769,12 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
       infoSub = db.collection('users').doc(widget.uid).snapshots().listen((d) {
         if (mounted) setState(() => friendInfo = d.data());
       }, onError: (_) {});
-      bannerTimer = Timer(const Duration(seconds: 7), () {
-        if (mounted) setState(() => bannerOn = false);
+      bannerTimer = Timer(const Duration(milliseconds: 600), () {
+        if (!mounted) return;
+        setState(() => bannerShown = true);
+        bannerHide = Timer(const Duration(milliseconds: 5200), () {
+          if (mounted) setState(() => bannerShown = false);
+        });
       });
     }
     unawaited(loadComposerPreferences());
@@ -8450,6 +8531,7 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
     input.removeListener(typingChanged);
     infoSub?.cancel();
     bannerTimer?.cancel();
+    bannerHide?.cancel();
     stopTyping();
     typingSub?.cancel();
     typingExpiry?.cancel();
@@ -10860,9 +10942,11 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
                   ),
                 ),
               ),
-            if (!isGroup) profileBanner(),
             Expanded(
-              child: StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
+              child: Stack(
+                fit: StackFit.expand,
+                children: [
+              StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
                 stream: stream,
                 builder: (context, snap) {
                   if (snap.hasError) {
@@ -10941,6 +11025,9 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
                     },
                   ));
                 },
+              ),
+              if (!isGroup) profileBanner(),
+                ],
               ),
             ),
             if (uploading != null)
