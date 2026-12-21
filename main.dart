@@ -282,14 +282,23 @@ class Sfx {
   static final player = AudioPlayer();
   static final _cached = <String, String>{};
 
+  static Future<void> playFile(String path, {bool loop = false}) async {
+    try {
+      await player.stop();
+      await player.setReleaseMode(loop ? ReleaseMode.loop : ReleaseMode.release);
+      await player.play(DeviceFileSource(path));
+    } catch (_) {}
+  }
+
   static Future<void> stop() async {
     try {
       await player.stop();
+      await player.setReleaseMode(ReleaseMode.release);
     } catch (_) {}
   }
 
   // A file in sounds/ wins; otherwise the sound is generated here.
-  static Future<void> play(String name) async {
+  static Future<void> play(String name, {bool loop = false}) async {
     final wanted = {'receive': 'notify', 'chat_in': 'receive', 'ring': 'call'}[name] ?? name;
     var asset = '';
     if (name.startsWith('clips/')) {
@@ -303,6 +312,7 @@ class Sfx {
       final saved = _cached[name];
       if (saved != null && File(saved).existsSync()) {
         await player.stop();
+        await player.setReleaseMode(loop ? ReleaseMode.loop : ReleaseMode.release);
         await player.play(DeviceFileSource(saved));
         return;
       }
@@ -319,6 +329,7 @@ class Sfx {
       }
       _cached[name] = file.path;
       await player.stop();
+      await player.setReleaseMode(loop ? ReleaseMode.loop : ReleaseMode.release);
       await player.play(DeviceFileSource(file.path));
     } catch (_) {}
   }
@@ -1201,8 +1212,14 @@ class _ProfilePageState extends State<ProfilePage> {
                         editRow(Icons.alternate_email, 'اسم المستخدم',
                             '${data?['username'] ?? ''}'.isEmpty ? '' : '@${data!['username']}',
                             data == null ? null : changeUsername),
-                        editRow(Icons.phone_outlined, 'رقم الهاتف', phoneValue, changePhone,
-                            last: true),
+                        editRow(Icons.phone_outlined, 'رقم الهاتف', phoneValue, changePhone),
+                        editRow(Icons.ring_volume, 'نغمة المكالمات', CallTone.title, () {
+                          Navigator.of(context)
+                              .push(MaterialPageRoute(builder: (_) => const CallTonePage()))
+                              .then((_) {
+                            if (mounted) setState(() {});
+                          });
+                        }, last: true),
                       ],
                     ),
                   ),
@@ -1930,26 +1947,31 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
 
   // Somebody is calling: open the call screen (also used when the app is started
   // from the call notification).
-  void incomingCall(DocumentSnapshot<Map<String, dynamic>> d, {bool accept = false}) {
+  Future<void> incomingCall(DocumentSnapshot<Map<String, dynamic>> d, {bool accept = false}) async {
     final data = d.data();
     if (data == null || !mounted || data['status'] != 'ringing') return;
     final ts = (data['ts'] as num?)?.toInt() ?? 0;
-    if (!accept && DateTime.now().millisecondsSinceEpoch - ts > 60000) return;
-    if (!ringing.add(d.id)) return;
+    if (!accept && DateTime.now().millisecondsSinceEpoch - ts > 50000) return;
+    if (ringing.contains(d.id)) return;
+    if (!accept) {
+      // Declined from the notification: stay quiet.
+      try {
+        if (await native.invokeMethod<bool>('wasDeclined', {'callId': d.id}) == true) return;
+      } catch (_) {}
+      if (!mounted || ringing.contains(d.id)) return;
+    }
+    ringing.add(d.id);
     if (CallPage.active != null) {
       d.reference.update({'status': 'busy'}).catchError((Object _) {});
       return;
     }
-    Navigator.of(context).push(MaterialPageRoute(
-      fullscreenDialog: true,
-      builder: (_) => CallPage(
-        peer: '${data['from']}',
-        peerName: '${data['fromName'] ?? ''}',
-        video: data['video'] == true,
-        callId: d.id,
-        autoAccept: accept,
-      ),
-    ));
+    Navigator.of(context).push(callRoute(CallPage(
+      peer: '${data['from']}',
+      peerName: '${data['fromName'] ?? ''}',
+      video: data['video'] == true,
+      callId: d.id,
+      autoAccept: accept,
+    )));
   }
 
   Future<void> checkPendingCall() async {
@@ -1957,7 +1979,24 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       final x = await native.invokeMapMethod<String, dynamic>('pendingCall');
       if (x == null) return;
       final doc = await db.collection('calls').doc('${x['callId']}').get();
-      incomingCall(doc, accept: x['accept'] == true);
+      await incomingCall(doc, accept: x['accept'] == true);
+    } catch (_) {}
+  }
+
+  // The app came back to the front while somebody is still calling.
+  Future<void> checkRinging() async {
+    await checkPendingCall();
+    try {
+      final me = FirebaseAuth.instance.currentUser?.uid;
+      if (me == null) return;
+      final snap = await db
+          .collection('calls')
+          .where('to', isEqualTo: me)
+          .where('status', isEqualTo: 'ringing')
+          .get();
+      for (final d in snap.docs) {
+        await incomingCall(d);
+      }
     } catch (_) {}
   }
 
@@ -1992,14 +2031,21 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     super.initState();
     final me = FirebaseAuth.instance.currentUser!.uid;
     WidgetsBinding.instance.addObserver(this);
+    unawaited(CallTone.load());
     callSub = db
         .collection('calls')
         .where('to', isEqualTo: me)
         .where('status', isEqualTo: 'ringing')
         .snapshots()
         .listen((snap) {
+      // In the background the notification rings; the call screen opens when the app returns.
+      final state = WidgetsBinding.instance.lifecycleState;
+      if (state != null && state != AppLifecycleState.resumed) return;
       for (final change in snap.docChanges) {
-        if (change.type == DocumentChangeType.added) incomingCall(change.doc);
+        if (change.type == DocumentChangeType.added) {
+          final doc = change.doc;
+          checkPendingCall().then((_) => incomingCall(doc));
+        }
       }
     }, onError: (_) {});
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -2095,7 +2141,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     if (state == AppLifecycleState.resumed) {
       quietUntil = DateTime.now().add(const Duration(seconds: 4));
       Presence.beat(true);
-      checkPendingCall();
+      checkRinging();
     }
     if (state == AppLifecycleState.paused) Presence.beat(false);
   }
@@ -11268,16 +11314,222 @@ Future<List<Map<String, dynamic>>> callIceServers() async {
   return list;
 }
 
+Route<T> callRoute<T>(Widget page) => PageRouteBuilder<T>(
+      opaque: true,
+      transitionDuration: const Duration(milliseconds: 200),
+      reverseTransitionDuration: const Duration(milliseconds: 160),
+      pageBuilder: (_, __, ___) => page,
+      transitionsBuilder: (_, animation, __, child) =>
+          FadeTransition(opacity: animation, child: child),
+    );
+
 void startCall(BuildContext context, String peer, String name, bool video) {
   if (CallPage.active != null) {
     ScaffoldMessenger.of(context)
         .showSnackBar(const SnackBar(content: Text('أنت في مكالمة الآن')));
     return;
   }
-  Navigator.of(context).push(MaterialPageRoute(
-    fullscreenDialog: true,
-    builder: (_) => CallPage(peer: peer, peerName: name, video: video),
-  ));
+  Navigator.of(context).push(callRoute(CallPage(peer: peer, peerName: name, video: video)));
+}
+
+// The ringtone the person hears when somebody calls: the app one, a phone ringtone,
+// or an audio file picked from the phone.
+class CallTone {
+  static String kind = 'default'; // default, system, file
+  static String title = 'الافتراضية';
+  static String path = ''; // file: our own copy of the picked file
+  static String uri = ''; // system: ringtone address
+  static bool loaded = false;
+
+  static Future<File> _store() async =>
+      File('${(await getApplicationSupportDirectory()).path}/calltone.json');
+
+  static Future<void> load() async {
+    try {
+      final f = await _store();
+      if (await f.exists()) {
+        final m = jsonDecode(await f.readAsString()) as Map<String, dynamic>;
+        kind = '${m['kind'] ?? 'default'}';
+        title = '${m['title'] ?? 'الافتراضية'}';
+        path = '${m['path'] ?? ''}';
+        uri = '${m['uri'] ?? ''}';
+      }
+    } catch (_) {}
+    loaded = true;
+  }
+
+  // [nativeUri] is what the notification uses when the app is closed.
+  static Future<void> save({String nativeUri = ''}) async {
+    try {
+      await (await _store())
+          .writeAsString(jsonEncode({'kind': kind, 'title': title, 'path': path, 'uri': uri}));
+    } catch (_) {}
+    try {
+      await native.invokeMethod<void>('setCallTone', {'uri': nativeUri});
+    } catch (_) {}
+  }
+
+  static Future<void> play() async {
+    try {
+      if (kind == 'system' && uri.isNotEmpty) {
+        await native.invokeMethod<void>('playTone', {'uri': uri});
+        return;
+      }
+      if (kind == 'file' && File(path).existsSync()) {
+        await Sfx.playFile(path, loop: true);
+        return;
+      }
+    } catch (_) {}
+    await Sfx.play('ring', loop: true);
+  }
+
+  static Future<void> stop() async {
+    try {
+      await native.invokeMethod<void>('stopTone');
+    } catch (_) {}
+    await Sfx.stop();
+  }
+}
+
+class CallTonePage extends StatefulWidget {
+  const CallTonePage({super.key});
+
+  @override
+  State<CallTonePage> createState() => _CallTonePageState();
+}
+
+class _CallTonePageState extends State<CallTonePage> {
+  bool playing = false;
+  String note = '';
+
+  @override
+  void dispose() {
+    unawaited(CallTone.stop());
+    super.dispose();
+  }
+
+  Future<void> preview() async {
+    if (playing) {
+      await CallTone.stop();
+      if (mounted) setState(() => playing = false);
+      return;
+    }
+    await CallTone.play();
+    if (mounted) setState(() => playing = true);
+  }
+
+  Future<void> useDefault() async {
+    await CallTone.stop();
+    CallTone.kind = 'default';
+    CallTone.title = 'الافتراضية';
+    CallTone.path = '';
+    CallTone.uri = '';
+    await CallTone.save();
+    if (mounted) setState(() {
+      playing = false;
+      note = '';
+    });
+  }
+
+  Future<void> useSystem() async {
+    await CallTone.stop();
+    try {
+      final r = await native.invokeMapMethod<String, dynamic>('pickTone', {'current': CallTone.uri});
+      if (r == null) return;
+      CallTone.kind = 'system';
+      CallTone.uri = '${r['uri']}';
+      CallTone.title = '${r['title'] ?? 'نغمة الهاتف'}';
+      CallTone.path = '';
+      await CallTone.save(nativeUri: CallTone.uri);
+      if (mounted) setState(() {
+        playing = false;
+        note = '';
+      });
+    } catch (_) {
+      if (mounted) setState(() => note = 'تعذر فتح نغمات الهاتف');
+    }
+  }
+
+  Future<void> useFile() async {
+    await CallTone.stop();
+    try {
+      final picked = await openFile(acceptedTypeGroups: [
+        XTypeGroup(label: 'صوت', mimeTypes: ['audio/*'], extensions: ['mp3', 'm4a', 'wav', 'ogg', 'aac'])
+      ]);
+      if (picked == null) return;
+      final name = picked.name;
+      final dot = name.lastIndexOf('.');
+      final ext = dot < 0 ? '.mp3' : name.substring(dot);
+      final dir = await getApplicationSupportDirectory();
+      final saved = File('${dir.path}/calltone$ext');
+      await saved.writeAsBytes(await picked.readAsBytes());
+      String? shared;
+      try {
+        shared = await native.invokeMethod<String>('addCustomTone', {'path': saved.path, 'title': name});
+      } catch (_) {}
+      CallTone.kind = 'file';
+      CallTone.path = saved.path;
+      CallTone.uri = '';
+      CallTone.title = dot < 0 ? name : name.substring(0, dot);
+      await CallTone.save(nativeUri: shared ?? '');
+      if (mounted) {
+        setState(() {
+          playing = false;
+          note = shared == null ? 'النغمة تعمل داخل التطبيق، أما والتطبيق مغلق فتبقى النغمة الافتراضية' : '';
+        });
+      }
+    } catch (_) {
+      if (mounted) setState(() => note = 'تعذر اختيار الملف');
+    }
+  }
+
+  Widget option(IconData icon, String label, String sub, bool selected, VoidCallback onTap) {
+    return Card(
+      elevation: 0,
+      color: selected ? const Color(0xFFEAF3FF) : Colors.white,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(16),
+        side: BorderSide(color: selected ? blue : const Color(0xFFE3ECF5)),
+      ),
+      child: ListTile(
+        onTap: onTap,
+        leading: Icon(icon, color: blue),
+        title: Text(label, style: const TextStyle(fontWeight: FontWeight.w700, color: navy)),
+        subtitle: Text(sub, maxLines: 1, overflow: TextOverflow.ellipsis),
+        trailing: selected ? const Icon(Icons.check_circle, color: blue) : null,
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: const Text('نغمة المكالمات')),
+      body: ListView(
+        padding: const EdgeInsets.all(16),
+        children: [
+          option(Icons.music_note, 'الافتراضية', 'نغمة ولك الووو', CallTone.kind == 'default', useDefault),
+          option(Icons.phone_android, 'نغمة من الهاتف',
+              CallTone.kind == 'system' ? CallTone.title : 'اختيار من نغمات جهازك',
+              CallTone.kind == 'system', useSystem),
+          option(Icons.audio_file_outlined, 'ملف صوتي',
+              CallTone.kind == 'file' ? CallTone.title : 'اختيار ملف من جهازك',
+              CallTone.kind == 'file', useFile),
+          const SizedBox(height: 12),
+          FilledButton.icon(
+            onPressed: preview,
+            icon: Icon(playing ? Icons.stop : Icons.play_arrow),
+            label: Text(playing ? 'إيقاف' : 'تجربة النغمة'),
+          ),
+          if (note.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.only(top: 14),
+              child: Text(note, style: const TextStyle(color: grey)),
+            ),
+        ],
+      ),
+    );
+  }
 }
 
 class CallPage extends StatefulWidget {
@@ -11341,6 +11593,7 @@ class _CallPageState extends State<CallPage> {
     unawaited(remoteView.initialize());
     if (incoming) {
       phase = 'ringing';
+      unawaited(native.invokeMethod<void>('cancelCall', {'callId': ref.id}).catchError((Object _) {}));
       startRing();
       listenDoc();
       listenCandidates();
@@ -11373,23 +11626,18 @@ class _CallPageState extends State<CallPage> {
   void startRing() {
     ringTimer?.cancel();
     // The person being called hears the ringtone; the caller hears the usual "ringing" beeps.
-    void once() {
-      if (incoming) {
-        Sfx.play('ring');
-        HapticFeedback.vibrate();
-      } else {
-        Sfx.play('ringback');
-      }
+    // One looping play, so the tone is never cut in the middle.
+    unawaited(incoming ? CallTone.play() : Sfx.play('ringback', loop: true));
+    if (incoming) {
+      HapticFeedback.vibrate();
+      ringTimer = Timer.periodic(const Duration(milliseconds: 2500), (_) => HapticFeedback.vibrate());
     }
-
-    once();
-    ringTimer = Timer.periodic(const Duration(milliseconds: 3200), (_) => once());
   }
 
   void stopRing() {
     ringTimer?.cancel();
     ringTimer = null;
-    unawaited(Sfx.stop());
+    unawaited(CallTone.stop());
   }
 
   Future<bool> getMedia() async {
@@ -11613,10 +11861,12 @@ class _CallPageState extends State<CallPage> {
         : status == 'ended' && phase == 'calling'
             ? 'cancelled'
             : status;
-    try {
-      await ref.update({'status': real, 'endedAt': FieldValue.serverTimestamp()});
-    } catch (_) {}
-    if (!incoming && (phase == 'calling')) {
+    // The screen reacts at once; the network work goes on in the background.
+    final wasCalling = !incoming && phase == 'calling';
+    unawaited(ref
+        .update({'status': real, 'endedAt': FieldValue.serverTimestamp()})
+        .catchError((Object _) {}));
+    if (wasCalling) {
       unawaited(server('cancelNotification', {'to': widget.peer, 'messageId': 'call_${ref.id}'}));
     }
     await finish(real);
@@ -11633,6 +11883,10 @@ class _CallPageState extends State<CallPage> {
     }
     tick?.cancel();
     timeout?.cancel();
+    for (final t in local?.getTracks() ?? <MediaStreamTrack>[]) {
+      t.stop();
+    }
+    unawaited(pc?.close());
     if (mounted) {
       setState(() {
         phase = 'over';
@@ -11673,10 +11927,7 @@ class _CallPageState extends State<CallPage> {
         'at': FieldValue.serverTimestamp(),
       });
     } catch (_) {}
-    for (final t in local?.getTracks() ?? <MediaStreamTrack>[]) {
-      t.stop();
-    }
-    await Future<void>.delayed(const Duration(milliseconds: 1400));
+    await Future<void>.delayed(const Duration(milliseconds: 600));
     if (mounted) Navigator.of(context).maybePop();
   }
 
