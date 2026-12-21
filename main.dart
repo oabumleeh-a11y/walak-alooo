@@ -349,6 +349,8 @@ class Sfx {
       'heart' => [...beat, ...beat],
       'laugh' => [ha, gap, ha, gap, ha, gap, (480.0, 330.0, 0.11, 0.12), gap, (430.0, 280.0, 0.2, 0.12)],
       'kiss' => [(700.0, 2600.0, 0.16, 0.25), (0.0, 0.0, 0.03, 0.0), (1800.0, 500.0, 0.05, 0.8)],
+      'ringback' => [(425.0, 425.0, 1.0, 0.0), (0.0, 0.0, 2.2, 0.0)],
+      'hangup' => [(480.0, 480.0, 0.16, 0.0), (0.0, 0.0, 0.07, 0.0), (360.0, 360.0, 0.24, 0.0)],
       _ => [(520.0, 560.0, 0.35, 0.0), (0.0, 0.0, 0.12, 0.0), (520.0, 560.0, 0.35, 0.0)],
     };
     if (name == 'tick') {
@@ -11240,7 +11242,11 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
 // Free STUN servers, plus a TURN server if one is written in the Firestore document
 // config/turn (urls: list, username, credential). TURN helps when a mobile network
 // does not allow a direct connection.
+List<Map<String, dynamic>>? _iceCache;
+
 Future<List<Map<String, dynamic>>> callIceServers() async {
+  final cached = _iceCache;
+  if (cached != null) return cached;
   final list = <Map<String, dynamic>>[
     {
       'urls': ['stun:stun.l.google.com:19302', 'stun:stun1.l.google.com:19302']
@@ -11258,6 +11264,7 @@ Future<List<Map<String, dynamic>>> callIceServers() async {
       });
     }
   } catch (_) {}
+  _iceCache = list;
   return list;
 }
 
@@ -11329,6 +11336,7 @@ class _CallPageState extends State<CallPage> {
         ? db.collection('calls').doc(widget.callId)
         : db.collection('calls').doc();
     CallPage.active = ref.id;
+    unawaited(callIceServers());
     unawaited(localView.initialize());
     unawaited(remoteView.initialize());
     if (incoming) {
@@ -11364,11 +11372,14 @@ class _CallPageState extends State<CallPage> {
 
   void startRing() {
     ringTimer?.cancel();
-    // Only the person who is being called hears the ringtone.
-    if (!incoming) return;
+    // The person being called hears the ringtone; the caller hears the usual "ringing" beeps.
     void once() {
-      Sfx.play('ring');
-      HapticFeedback.vibrate();
+      if (incoming) {
+        Sfx.play('ring');
+        HapticFeedback.vibrate();
+      } else {
+        Sfx.play('ringback');
+      }
     }
 
     once();
@@ -11547,13 +11558,14 @@ class _CallPageState extends State<CallPage> {
     stopRing();
     unawaited(native.invokeMethod<void>('cancelCall', {'callId': ref.id}).catchError((Object _) {}));
     setState(() => phase = 'connecting');
+    final snapFuture = ref.get();
     if (!await getMedia()) {
       await hangup('declined');
       return;
     }
     try {
       await makePeer();
-      final snap = await ref.get();
+      final snap = await snapFuture;
       final offer = snap.data()?['offer'] as Map?;
       if (offer == null || snap.data()?['status'] != 'ringing') {
         await finish('cancelled');
@@ -11616,6 +11628,9 @@ class _CallPageState extends State<CallPage> {
     final wasConnected = answeredAt != null;
     final secs = wasConnected ? DateTime.now().difference(answeredAt!).inSeconds : 0;
     stopRing();
+    if (phase != 'starting') {
+      Future.delayed(const Duration(milliseconds: 120), () => Sfx.play('hangup'));
+    }
     tick?.cancel();
     timeout?.cancel();
     if (mounted) {
