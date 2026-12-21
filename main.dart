@@ -1107,8 +1107,7 @@ class _ProfilePageState extends State<ProfilePage> {
                       style: const TextStyle(fontSize: 26, fontWeight: FontWeight.bold)),
                   if ('${data?['nickname'] ?? ''}'.isNotEmpty)
                     NicknameTag('${data!['nickname']}'),
-                  if ('${data?['bio'] ?? ''}'.isNotEmpty)
-                    BioQuote('${data!['bio']}', divider: '${data['nickname'] ?? ''}'.isNotEmpty),
+                  if ('${data?['bio'] ?? ''}'.isNotEmpty) BioBubble('${data!['bio']}'),
                   if ('${data?['username'] ?? ''}'.isNotEmpty)
                     Text('@${data!['username']}', style: const TextStyle(color: grey)),
                   TextButton.icon(
@@ -4320,70 +4319,88 @@ class _NicknameTagState extends State<NicknameTag> with SingleTickerProviderStat
   }
 }
 
-// The line a person writes under their name: gold quote marks and, under a title, a small
-// gold ornament that joins the two.
-class BioQuote extends StatelessWidget {
-  const BioQuote(this.text, {super.key, this.onDark = false, this.divider = true});
+// Draws the little pointer of a speech bubble (a triangle with an edge on its two slanted sides).
+class BubbleTail extends CustomPainter {
+  const BubbleTail(this.fill, this.edge);
+  final Color fill;
+  final Color edge;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final path = Path()
+      ..moveTo(0, size.height)
+      ..lineTo(size.width / 2, 0)
+      ..lineTo(size.width, size.height);
+    canvas.drawPath(
+        Path.from(path)..close(), Paint()..color = fill..style = PaintingStyle.fill);
+    canvas.drawPath(
+        path,
+        Paint()
+          ..color = edge
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 1.2);
+  }
+
+  @override
+  bool shouldRepaint(covariant BubbleTail old) => old.fill != fill || old.edge != edge;
+}
+
+// The line a person writes under their name, as a small speech bubble that pops out of it.
+class BioBubble extends StatelessWidget {
+  const BioBubble(this.text, {super.key, this.tailAlign = Alignment.topCenter, this.animate = true});
   final String text;
-  final bool onDark;
-  final bool divider;
+  final Alignment tailAlign;
+  final bool animate;
 
   @override
   Widget build(BuildContext context) {
-    const gold = Color(0xFFE0A21B);
-    Widget line(bool fadeOut) => Expanded(
-          child: Container(
-            height: 1.2,
-            decoration: BoxDecoration(
-              gradient: LinearGradient(
-                colors: fadeOut
-                    ? const [Color(0x00E0A21B), Color(0xFFE0A21B)]
-                    : const [Color(0xFFE0A21B), Color(0x00E0A21B)],
-              ),
-            ),
-          ),
-        );
-    return Padding(
-      padding: const EdgeInsets.only(top: 12),
+    const fill = Color(0xFFFFFBF0);
+    const edge = Color(0x88E0A21B);
+    final bubble = Padding(
+      padding: const EdgeInsets.only(top: 8),
       child: Column(
         mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: tailAlign == Alignment.topCenter
+            ? CrossAxisAlignment.center
+            : CrossAxisAlignment.end,
         children: [
-          if (divider)
-            SizedBox(
-              width: 150,
-              child: Row(
-                children: [
-                  line(true),
-                  const SizedBox(width: 7),
-                  Transform.rotate(
-                    angle: 0.785398,
-                    child: Container(width: 6, height: 6, color: gold),
-                  ),
-                  const SizedBox(width: 7),
-                  line(false),
-                ],
-              ),
-            ),
           Padding(
-            padding: EdgeInsets.only(top: divider ? 10 : 0, left: 10, right: 10),
-            child: Text.rich(
-              TextSpan(
-                children: [
-                  const TextSpan(text: '❝  ', style: TextStyle(color: gold, fontSize: 18)),
-                  TextSpan(text: text),
-                  const TextSpan(text: '  ❞', style: TextStyle(color: gold, fontSize: 18)),
-                ],
-                style: TextStyle(
-                    fontSize: 15.5,
-                    height: 1.6,
-                    color: onDark ? Colors.white : ink,
-                    fontStyle: FontStyle.italic),
+            padding: EdgeInsets.only(
+                right: tailAlign == Alignment.topCenter ? 0 : 22),
+            child: CustomPaint(size: const Size(16, 8), painter: const BubbleTail(fill, edge)),
+          ),
+          Transform.translate(
+            offset: const Offset(0, -1),
+            child: Container(
+              constraints: const BoxConstraints(maxWidth: 300),
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 9),
+              decoration: BoxDecoration(
+                color: fill,
+                borderRadius: BorderRadius.circular(18),
+                border: Border.all(color: edge, width: 1.2),
+                boxShadow: const [BoxShadow(color: Color(0x14000000), blurRadius: 8, offset: Offset(0, 2))],
               ),
-              textAlign: TextAlign.center,
+              child: Text(text,
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(fontSize: 14, height: 1.45, color: ink)),
             ),
           ),
         ],
       ),
+    );
+    if (!animate) return bubble;
+    return TweenAnimationBuilder<double>(
+      tween: Tween(begin: 0, end: 1),
+      duration: const Duration(milliseconds: 650),
+      curve: Curves.elasticOut,
+      builder: (_, t, child) => Opacity(
+        opacity: t.clamp(0.0, 1.0),
+        child: Transform.scale(
+            scale: 0.55 + 0.45 * t,
+            alignment: tailAlign == Alignment.topCenter ? Alignment.topCenter : Alignment.topRight,
+            child: child),
+      ),
+      child: bubble,
     );
   }
 }
@@ -4499,8 +4516,7 @@ class PersonPage extends StatelessWidget {
                         padding: const EdgeInsets.only(top: 6),
                         child: Text('@$username', style: const TextStyle(color: grey)),
                       ),
-                    if (bio.isNotEmpty)
-                      BioQuote(bio, divider: '${data?['nickname'] ?? ''}'.isNotEmpty),
+                    if (bio.isNotEmpty) BioBubble(bio),
                   ],
                 ),
               ),
@@ -7613,46 +7629,28 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
   bool bannerShown = false;
 
   Widget profileBanner() {
-    final nick = '${friendInfo?['nickname'] ?? ''}';
     final bio = '${friendInfo?['bio'] ?? ''}';
-    final has = nick.isNotEmpty || bio.isNotEmpty;
-    final show = bannerShown && has && !selecting && !searching;
+    final show = bannerShown && bio.isNotEmpty && !selecting && !searching;
+    // A small bubble that pops out from under the name in the top bar.
     return Positioned(
-      top: 10,
-      left: 18,
-      right: 18,
+      top: 0,
+      right: 98,
+      left: 20,
       child: IgnorePointer(
         ignoring: !show,
-        child: AnimatedSlide(
-          offset: show ? Offset.zero : const Offset(0, -0.25),
-          duration: const Duration(milliseconds: 450),
-          curve: Curves.easeOutCubic,
+        child: AnimatedScale(
+          scale: show ? 1 : 0.5,
+          alignment: Alignment.topRight,
+          duration: const Duration(milliseconds: 420),
+          curve: show ? Curves.easeOutBack : Curves.easeIn,
           child: AnimatedOpacity(
             opacity: show ? 1 : 0,
-            duration: const Duration(milliseconds: 450),
-            curve: Curves.easeInOut,
+            duration: const Duration(milliseconds: 320),
             child: GestureDetector(
               onTap: () => setState(() => bannerShown = false),
-              child: Container(
-                padding: const EdgeInsets.fromLTRB(16, 8, 16, 14),
-                decoration: BoxDecoration(
-                  gradient: const LinearGradient(
-                    colors: [Color(0xF2163A5E), Color(0xF20B1B2E)],
-                    begin: Alignment.topRight,
-                    end: Alignment.bottomLeft,
-                  ),
-                  borderRadius: BorderRadius.circular(22),
-                  border: Border.all(color: const Color(0x55FFC247)),
-                  boxShadow: const [BoxShadow(color: Color(0x40000000), blurRadius: 14)],
-                ),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    if (nick.isNotEmpty) NicknameTag(nick, compact: true),
-                    if (bio.isNotEmpty)
-                      BioQuote(bio, onDark: true, divider: nick.isNotEmpty),
-                  ],
-                ),
+              child: Align(
+                alignment: Alignment.topRight,
+                child: BioBubble(bio, tailAlign: Alignment.topRight, animate: false),
               ),
             ),
           ),
@@ -10846,6 +10844,7 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
                             );
                           }
                           final bio = '${snap.data?.data()?['bio'] ?? ''}';
+                          final nick = '${snap.data?.data()?['nickname'] ?? ''}';
                           return Active(
                             widget.uid,
                             builder: (context, online, seen) {
@@ -10860,7 +10859,16 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
                                 children: [
                                   Text(c.name,
                                       overflow: TextOverflow.ellipsis,
-                                      style: const TextStyle(fontSize: 18)),
+                                      style: TextStyle(fontSize: nick.isEmpty ? 18 : 16.5, height: 1.15)),
+                                  if (nick.isNotEmpty)
+                                    Text('($nick)',
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: const TextStyle(
+                                            fontSize: 11.5,
+                                            height: 1.2,
+                                            fontWeight: FontWeight.w700,
+                                            color: Color(0xFFB7800F))),
                                   if (note.isNotEmpty)
                                     Text(note,
                                         maxLines: 1,
