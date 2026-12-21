@@ -281,16 +281,20 @@ const soundFor = {'👍': 'like', '❤️': 'heart', '😂': 'laugh', '😘': 'k
 class Sfx {
   static final player = AudioPlayer();
   static final _cached = <String, String>{};
+  static int _gen = 0; // a newer play or stop cancels an older one that is still starting
 
   static Future<void> playFile(String path, {bool loop = false}) async {
+    final mine = ++_gen;
     try {
       await player.stop();
       await player.setReleaseMode(loop ? ReleaseMode.loop : ReleaseMode.release);
+      if (mine != _gen) return;
       await player.play(DeviceFileSource(path));
     } catch (_) {}
   }
 
   static Future<void> stop() async {
+    _gen++;
     try {
       await player.stop();
       await player.setReleaseMode(ReleaseMode.release);
@@ -299,6 +303,7 @@ class Sfx {
 
   // A file in sounds/ wins; otherwise the sound is generated here.
   static Future<void> play(String name, {bool loop = false}) async {
+    final mine = ++_gen;
     final wanted = {'receive': 'notify', 'chat_in': 'receive', 'ring': 'call'}[name] ?? name;
     var asset = '';
     if (name.startsWith('clips/')) {
@@ -313,6 +318,7 @@ class Sfx {
       if (saved != null && File(saved).existsSync()) {
         await player.stop();
         await player.setReleaseMode(loop ? ReleaseMode.loop : ReleaseMode.release);
+        if (mine != _gen) return;
         await player.play(DeviceFileSource(saved));
         return;
       }
@@ -328,8 +334,10 @@ class Sfx {
         await file.writeAsBytes(data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes));
       }
       _cached[name] = file.path;
+      if (mine != _gen) return;
       await player.stop();
       await player.setReleaseMode(loop ? ReleaseMode.loop : ReleaseMode.release);
+      if (mine != _gen) return;
       await player.play(DeviceFileSource(file.path));
     } catch (_) {}
   }
@@ -1979,6 +1987,28 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       final x = await native.invokeMapMethod<String, dynamic>('pendingCall');
       if (x == null) return;
       final doc = await db.collection('calls').doc('${x['callId']}').get();
+      if (x['decline'] == true) {
+        // "Decline" in the notification: tell the caller, then go back to the background.
+        final data = doc.data();
+        if (data != null && data['status'] == 'ringing') {
+          await doc.reference.update({'status': 'declined', 'endedAt': FieldValue.serverTimestamp()});
+          final me = FirebaseAuth.instance.currentUser?.uid;
+          if (me != null) {
+            await db.collection('users').doc(me).collection('calls').doc(doc.id).set({
+              'with': '${data['from']}',
+              'name': '${data['fromName'] ?? ''}',
+              'video': data['video'] == true,
+              'dir': 'in',
+              'result': 'declined',
+              'secs': 0,
+              'at': FieldValue.serverTimestamp(),
+            });
+          }
+        }
+        ringing.add(doc.id);
+        await SystemNavigator.pop();
+        return;
+      }
       await incomingCall(doc, accept: x['accept'] == true);
     } catch (_) {}
   }
@@ -11316,8 +11346,8 @@ Future<List<Map<String, dynamic>>> callIceServers() async {
 
 Route<T> callRoute<T>(Widget page) => PageRouteBuilder<T>(
       opaque: true,
-      transitionDuration: const Duration(milliseconds: 200),
-      reverseTransitionDuration: const Duration(milliseconds: 160),
+      transitionDuration: const Duration(milliseconds: 150),
+      reverseTransitionDuration: Duration.zero,
       pageBuilder: (_, __, ___) => page,
       transitionsBuilder: (_, animation, __, child) =>
           FadeTransition(opacity: animation, child: child),
@@ -11340,6 +11370,7 @@ class CallTone {
   static String path = ''; // file: our own copy of the picked file
   static String uri = ''; // system: ringtone address
   static bool loaded = false;
+  static int _gen = 0;
 
   static Future<File> _store() async =>
       File('${(await getApplicationSupportDirectory()).path}/calltone.json');
@@ -11370,9 +11401,12 @@ class CallTone {
   }
 
   static Future<void> play() async {
+    final mine = ++_gen;
     try {
       if (kind == 'system' && uri.isNotEmpty) {
+        if (mine != _gen) return;
         await native.invokeMethod<void>('playTone', {'uri': uri});
+        if (mine != _gen) await native.invokeMethod<void>('stopTone');
         return;
       }
       if (kind == 'file' && File(path).existsSync()) {
@@ -11384,6 +11418,7 @@ class CallTone {
   }
 
   static Future<void> stop() async {
+    _gen++;
     try {
       await native.invokeMethod<void>('stopTone');
     } catch (_) {}
@@ -11594,7 +11629,7 @@ class _CallPageState extends State<CallPage> {
     if (incoming) {
       phase = 'ringing';
       unawaited(native.invokeMethod<void>('cancelCall', {'callId': ref.id}).catchError((Object _) {}));
-      startRing();
+      if (!widget.autoAccept) startRing();
       listenDoc();
       listenCandidates();
       if (widget.autoAccept) unawaited(accept());
@@ -11759,6 +11794,7 @@ class _CallPageState extends State<CallPage> {
   }
 
   Future<void> startOutgoing() async {
+    unawaited(Sfx.play('dial'));
     if (!await getMedia()) {
       await finish('failed');
       return;
@@ -11844,6 +11880,7 @@ class _CallPageState extends State<CallPage> {
     stopRing();
     timeout?.cancel();
     answeredAt ??= DateTime.now();
+    Future.delayed(const Duration(milliseconds: 150), () => Sfx.play('answer'));
     speaker = videoCall;
     Helper.setSpeakerphoneOn(speaker);
     if (mounted) setState(() => phase = 'connected');
@@ -11916,18 +11953,16 @@ class _CallPageState extends State<CallPage> {
                 'cancelled' => 'cancelled',
                 _ => 'failed',
               };
-    try {
-      await db.collection('users').doc(me).collection('calls').doc(ref.id).set({
-        'with': widget.peer,
-        'name': widget.peerName,
-        'video': videoCall,
-        'dir': incoming ? 'in' : 'out',
-        'result': result,
-        'secs': secs,
-        'at': FieldValue.serverTimestamp(),
-      });
-    } catch (_) {}
-    await Future<void>.delayed(const Duration(milliseconds: 600));
+    unawaited(db.collection('users').doc(me).collection('calls').doc(ref.id).set({
+      'with': widget.peer,
+      'name': widget.peerName,
+      'video': videoCall,
+      'dir': incoming ? 'in' : 'out',
+      'result': result,
+      'secs': secs,
+      'at': FieldValue.serverTimestamp(),
+    }).catchError((Object _) {}));
+    await Future<void>.delayed(const Duration(milliseconds: 450));
     if (mounted) Navigator.of(context).maybePop();
   }
 
