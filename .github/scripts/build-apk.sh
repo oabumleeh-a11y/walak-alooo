@@ -568,7 +568,7 @@ class Notify : BroadcastReceiver() {
             .setAutoCancel(true)
             .setPriority(Notification.PRIORITY_MAX)
             .setVisibility(Notification.VISIBILITY_PUBLIC)
-            .setContentIntent(open(false, 1))
+            .setContentIntent(open(true, 1))
             .setFullScreenIntent(open(false, 2), true)
             .addAction(Notification.Action.Builder(null, "رفض", decline).build())
             .addAction(Notification.Action.Builder(null, "رد", open(true, 4)).build())
