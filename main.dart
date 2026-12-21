@@ -5,6 +5,7 @@ import 'dart:math' as math;
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:flutter_webrtc/flutter_webrtc.dart';
 import 'package:crypto/crypto.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:firebase_core/firebase_core.dart';
@@ -1908,12 +1909,87 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   final groupAt = <String, int>{};
   final mutedGroups = <String>{};
   bool groupFirst = true;
+  StreamSubscription<QuerySnapshot<Map<String, dynamic>>>? callSub;
+  final ringing = <String>{};
+
+  // Somebody is calling: open the call screen (also used when the app is started
+  // from the call notification).
+  void incomingCall(DocumentSnapshot<Map<String, dynamic>> d, {bool accept = false}) {
+    final data = d.data();
+    if (data == null || !mounted || data['status'] != 'ringing') return;
+    final ts = (data['ts'] as num?)?.toInt() ?? 0;
+    if (!accept && DateTime.now().millisecondsSinceEpoch - ts > 60000) return;
+    if (!ringing.add(d.id)) return;
+    if (CallPage.active != null) {
+      d.reference.update({'status': 'busy'}).catchError((Object _) {});
+      return;
+    }
+    Navigator.of(context).push(MaterialPageRoute(
+      fullscreenDialog: true,
+      builder: (_) => CallPage(
+        peer: '${data['from']}',
+        peerName: '${data['fromName'] ?? ''}',
+        video: data['video'] == true,
+        callId: d.id,
+        autoAccept: accept,
+      ),
+    ));
+  }
+
+  Future<void> checkPendingCall() async {
+    try {
+      final x = await native.invokeMapMethod<String, dynamic>('pendingCall');
+      if (x == null) return;
+      final doc = await db.collection('calls').doc('${x['callId']}').get();
+      incomingCall(doc, accept: x['accept'] == true);
+    } catch (_) {}
+  }
+
+  // Calls that nobody answered while the app was closed still show in the list.
+  Future<void> logMissedCalls(String me) async {
+    try {
+      final snap = await db
+          .collection('calls')
+          .where('to', isEqualTo: me)
+          .where('status', whereIn: ['missed', 'cancelled'])
+          .limit(20)
+          .get();
+      for (final d in snap.docs) {
+        final log = db.collection('users').doc(me).collection('calls').doc(d.id);
+        if ((await log.get()).exists) continue;
+        final m = d.data();
+        await log.set({
+          'with': '${m['from']}',
+          'name': '${m['fromName'] ?? ''}',
+          'video': m['video'] == true,
+          'dir': 'in',
+          'result': 'missed',
+          'secs': 0,
+          'at': m['createdAt'] ?? FieldValue.serverTimestamp(),
+        });
+      }
+    } catch (_) {}
+  }
 
   @override
   void initState() {
     super.initState();
     final me = FirebaseAuth.instance.currentUser!.uid;
     WidgetsBinding.instance.addObserver(this);
+    callSub = db
+        .collection('calls')
+        .where('to', isEqualTo: me)
+        .where('status', isEqualTo: 'ringing')
+        .snapshots()
+        .listen((snap) {
+      for (final change in snap.docChanges) {
+        if (change.type == DocumentChangeType.added) incomingCall(change.doc);
+      }
+    }, onError: (_) {});
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      checkPendingCall();
+      logMissedCalls(me);
+    });
     privacy = db.collection('users').doc(me).snapshots().listen((d) {
       final on = d.data()?['showActive'] != false;
       Presence.sharing.value = on;
@@ -2003,6 +2079,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     if (state == AppLifecycleState.resumed) {
       quietUntil = DateTime.now().add(const Duration(seconds: 4));
       Presence.beat(true);
+      checkPendingCall();
     }
     if (state == AppLifecycleState.paused) Presence.beat(false);
   }
@@ -2038,6 +2115,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     alerts.cancel();
     groupAlerts.cancel();
     muteList.cancel();
+    callSub?.cancel();
     privacy.cancel();
     heart?.cancel();
     WidgetsBinding.instance.removeObserver(this);
@@ -4594,7 +4672,7 @@ class PersonPage extends StatelessWidget {
                 children: [
                   Expanded(
                     child: OutlinedButton.icon(
-                      onPressed: () => soon(context, 'المكالمات الصوتية قيد التطوير'),
+                      onPressed: () => startCall(context, uid, contact.name, false),
                       icon: const Icon(Icons.call_outlined),
                       label: const Text('مكالمة صوتية'),
                       style: OutlinedButton.styleFrom(
@@ -4606,7 +4684,7 @@ class PersonPage extends StatelessWidget {
                   const SizedBox(width: 10),
                   Expanded(
                     child: OutlinedButton.icon(
-                      onPressed: () => soon(context, 'مكالمات الفيديو قيد التطوير'),
+                      onPressed: () => startCall(context, uid, contact.name, true),
                       icon: const Icon(Icons.videocam_outlined),
                       label: const Text('مكالمة فيديو'),
                       style: OutlinedButton.styleFrom(
@@ -10944,8 +11022,8 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
               ),
               actions: [
                 if (!isGroup) ...[
-                  tileButton('phone', 'صوت', () => soon(context, 'المكالمات'), 32, Colors.white),
-                  tileButton('videocam', 'فيديو', () => soon(context, 'مكالمات الفيديو'), 32,
+                  tileButton('phone', 'صوت', () => startCall(context, widget.uid, c.name, false), 32, Colors.white),
+                  tileButton('videocam', 'فيديو', () => startCall(context, widget.uid, c.name, true), 32,
                       Colors.white),
                 ],
                 PopupMenuButton<String>(
@@ -11140,46 +11218,673 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
   }
 }
 
-class CallsPage extends StatelessWidget {
-  const CallsPage({super.key});
+// ---------------------------------------------------------------------------
+// Calls (voice and video). The two phones talk to each other directly through WebRTC;
+// Firestore only carries the short "hello" messages needed to set the call up.
+// ---------------------------------------------------------------------------
+
+// Free STUN servers, plus a TURN server if one is written in the Firestore document
+// config/turn (urls: list, username, credential). TURN helps when a mobile network
+// does not allow a direct connection.
+Future<List<Map<String, dynamic>>> callIceServers() async {
+  final list = <Map<String, dynamic>>[
+    {
+      'urls': ['stun:stun.l.google.com:19302', 'stun:stun1.l.google.com:19302']
+    },
+  ];
+  try {
+    final d = (await db.collection('config').doc('turn').get().timeout(const Duration(seconds: 4)))
+        .data();
+    final urls = (d?['urls'] as List?)?.whereType<String>().toList() ?? <String>[];
+    if (urls.isNotEmpty) {
+      list.add({
+        'urls': urls,
+        'username': '${d?['username'] ?? ''}',
+        'credential': '${d?['credential'] ?? ''}',
+      });
+    }
+  } catch (_) {}
+  return list;
+}
+
+void startCall(BuildContext context, String peer, String name, bool video) {
+  if (CallPage.active != null) {
+    ScaffoldMessenger.of(context)
+        .showSnackBar(const SnackBar(content: Text('أنت في مكالمة الآن')));
+    return;
+  }
+  Navigator.of(context).push(MaterialPageRoute(
+    fullscreenDialog: true,
+    builder: (_) => CallPage(peer: peer, peerName: name, video: video),
+  ));
+}
+
+class CallPage extends StatefulWidget {
+  const CallPage({
+    super.key,
+    required this.peer,
+    required this.peerName,
+    required this.video,
+    this.callId,
+    this.autoAccept = false,
+  });
+  final String peer;
+  final String peerName;
+  final bool video;
+  final String? callId; // set when somebody is calling us
+  final bool autoAccept;
+
+  static String? active;
+
+  @override
+  State<CallPage> createState() => _CallPageState();
+}
+
+class _CallPageState extends State<CallPage> {
+  final me = FirebaseAuth.instance.currentUser!.uid;
+  late final bool incoming = widget.callId != null;
+  late final DocumentReference<Map<String, dynamic>> ref;
+  RTCPeerConnection? pc;
+  MediaStream? local;
+  final localView = RTCVideoRenderer();
+  final remoteView = RTCVideoRenderer();
+  String phase = 'starting'; // starting, calling, ringing, connecting, connected, over
+  String note = '';
+  bool muted = false;
+  bool speaker = false;
+  bool cameraOn = true;
+  bool ended = false;
+  bool docReady = false;
+  bool remoteSet = false;
+  bool remoteVideo = false;
+  late final bool videoCall = widget.video;
+  int seconds = 0;
+  DateTime? answeredAt;
+  Timer? tick;
+  Timer? ringTimer;
+  Timer? timeout;
+  StreamSubscription<DocumentSnapshot<Map<String, dynamic>>>? docSub;
+  StreamSubscription<QuerySnapshot<Map<String, dynamic>>>? candSub;
+  final waiting = <RTCIceCandidate>[]; // our candidates, before the call document exists
+  final early = <RTCIceCandidate>[]; // their candidates, before we know their description
+
+  @override
+  void initState() {
+    super.initState();
+    ref = incoming
+        ? db.collection('calls').doc(widget.callId)
+        : db.collection('calls').doc();
+    CallPage.active = ref.id;
+    unawaited(localView.initialize());
+    unawaited(remoteView.initialize());
+    if (incoming) {
+      phase = 'ringing';
+      startRing();
+      listenDoc();
+      listenCandidates();
+      if (widget.autoAccept) unawaited(accept());
+    } else {
+      unawaited(startOutgoing());
+    }
+  }
+
+  @override
+  void dispose() {
+    CallPage.active = null;
+    tick?.cancel();
+    ringTimer?.cancel();
+    timeout?.cancel();
+    docSub?.cancel();
+    candSub?.cancel();
+    for (final t in local?.getTracks() ?? <MediaStreamTrack>[]) {
+      t.stop();
+    }
+    local?.dispose();
+    pc?.close();
+    localView.srcObject = null;
+    remoteView.srcObject = null;
+    localView.dispose();
+    remoteView.dispose();
+    super.dispose();
+  }
+
+  void startRing() {
+    ringTimer?.cancel();
+    void once() {
+      Sfx.play('ring');
+      if (incoming) HapticFeedback.vibrate();
+    }
+
+    once();
+    ringTimer = Timer.periodic(const Duration(milliseconds: 3200), (_) => once());
+  }
+
+  void stopRing() {
+    ringTimer?.cancel();
+    ringTimer = null;
+  }
+
+  Future<bool> getMedia() async {
+    try {
+      local = await navigator.mediaDevices.getUserMedia({
+        'audio': true,
+        'video': videoCall ? {'facingMode': 'user'} : false,
+      });
+      localView.srcObject = local;
+      return true;
+    } catch (error) {
+      debugPrint('Could not open the microphone or camera: $error');
+      note = videoCall ? 'تعذر الوصول إلى الكاميرا أو الميكروفون' : 'تعذر الوصول إلى الميكروفون';
+      return false;
+    }
+  }
+
+  Future<void> makePeer() async {
+    pc = await createPeerConnection({
+      'iceServers': await callIceServers(),
+      'sdpSemantics': 'unified-plan',
+    });
+    pc!.onIceCandidate = (c) {
+      if (c.candidate == null) return;
+      docReady ? sendCandidate(c) : waiting.add(c);
+    };
+    pc!.onTrack = (e) {
+      if (e.streams.isNotEmpty) {
+        remoteView.srcObject = e.streams[0];
+        if (e.track.kind == 'video') remoteVideo = true;
+        if (mounted) setState(() {});
+      }
+    };
+    pc!.onConnectionState = (s) {
+      if (s == RTCPeerConnectionState.RTCPeerConnectionStateConnected) connected();
+      if (s == RTCPeerConnectionState.RTCPeerConnectionStateFailed) {
+        note = 'انقطع الاتصال';
+        unawaited(hangup('ended'));
+      }
+    };
+    pc!.onIceConnectionState = (s) {
+      if (s == RTCIceConnectionState.RTCIceConnectionStateConnected ||
+          s == RTCIceConnectionState.RTCIceConnectionStateCompleted) {
+        connected();
+      }
+    };
+    for (final t in local!.getTracks()) {
+      await pc!.addTrack(t, local!);
+    }
+  }
+
+  void sendCandidate(RTCIceCandidate c) {
+    ref.collection('candidates').add({
+      'from': me,
+      'candidate': c.candidate,
+      'sdpMid': c.sdpMid,
+      'sdpMLineIndex': c.sdpMLineIndex,
+    }).then((_) {}, onError: (Object _) {});
+  }
+
+  void flushWaiting() {
+    docReady = true;
+    for (final c in waiting) {
+      sendCandidate(c);
+    }
+    waiting.clear();
+  }
+
+  Future<void> flushEarly() async {
+    remoteSet = true;
+    for (final c in early) {
+      try {
+        await pc?.addCandidate(c);
+      } catch (_) {}
+    }
+    early.clear();
+  }
+
+  void listenCandidates() {
+    candSub = ref
+        .collection('candidates')
+        .where('from', isEqualTo: widget.peer)
+        .snapshots()
+        .listen((snap) {
+      for (final change in snap.docChanges) {
+        if (change.type != DocumentChangeType.added) continue;
+        final m = change.doc.data();
+        if (m == null) continue;
+        final c = RTCIceCandidate(
+            '${m['candidate']}', '${m['sdpMid']}', (m['sdpMLineIndex'] as num?)?.toInt());
+        if (remoteSet && pc != null) {
+          pc!.addCandidate(c).catchError((Object _) {});
+        } else {
+          early.add(c);
+        }
+      }
+    }, onError: (_) {});
+  }
+
+  void listenDoc() {
+    docSub = ref.snapshots().listen((snap) async {
+      final d = snap.data();
+      if (d == null || ended) return;
+      final status = '${d['status']}';
+      if (!incoming && d['answer'] != null && !remoteSet && pc != null) {
+        final a = Map<String, dynamic>.from(d['answer'] as Map);
+        await pc!.setRemoteDescription(RTCSessionDescription('${a['sdp']}', '${a['type']}'));
+        await flushEarly();
+      }
+      if (status == 'accepted' && !incoming && phase == 'calling') {
+        stopRing();
+        timeout?.cancel();
+        if (mounted) setState(() => phase = 'connecting');
+      }
+      if (const ['ended', 'declined', 'missed', 'cancelled', 'busy'].contains(status)) {
+        unawaited(finish(status));
+      }
+    }, onError: (_) {});
+  }
+
+  Future<void> startOutgoing() async {
+    if (!await getMedia()) {
+      await finish('failed');
+      return;
+    }
+    try {
+      await makePeer();
+      final offer = await pc!.createOffer({
+        'offerToReceiveAudio': 1,
+        'offerToReceiveVideo': videoCall ? 1 : 0,
+      });
+      await pc!.setLocalDescription(offer);
+      String myName = '';
+      try {
+        myName = '${(await db.collection('users').doc(me).get()).data()?['name'] ?? ''}';
+      } catch (_) {}
+      await ref.set({
+        'from': me,
+        'to': widget.peer,
+        'fromName': myName,
+        'toName': widget.peerName,
+        'video': videoCall,
+        'status': 'ringing',
+        'offer': {'sdp': offer.sdp, 'type': offer.type},
+        'createdAt': FieldValue.serverTimestamp(),
+        'ts': DateTime.now().millisecondsSinceEpoch,
+      });
+    } catch (error) {
+      debugPrint('Could not start the call: $error');
+      note = 'تعذر بدء المكالمة. تأكد أنكما صديقان وأن الإنترنت يعمل';
+      await finish('failed');
+      return;
+    }
+    flushWaiting();
+    listenDoc();
+    listenCandidates();
+    unawaited(server('notify', {'to': widget.peer, 'messageId': 'call_${ref.id}'}));
+    if (!mounted) return;
+    setState(() => phase = 'calling');
+    startRing();
+    timeout = Timer(const Duration(seconds: 45), () => unawaited(hangup('missed')));
+  }
+
+  Future<void> accept() async {
+    if (phase != 'ringing' || ended) return;
+    stopRing();
+    unawaited(native.invokeMethod<void>('cancelCall', {'callId': ref.id}).catchError((Object _) {}));
+    setState(() => phase = 'connecting');
+    if (!await getMedia()) {
+      await hangup('declined');
+      return;
+    }
+    try {
+      await makePeer();
+      final snap = await ref.get();
+      final offer = snap.data()?['offer'] as Map?;
+      if (offer == null || snap.data()?['status'] != 'ringing') {
+        await finish('cancelled');
+        return;
+      }
+      await pc!.setRemoteDescription(RTCSessionDescription('${offer['sdp']}', '${offer['type']}'));
+      await flushEarly();
+      final answer = await pc!.createAnswer({
+        'offerToReceiveAudio': 1,
+        'offerToReceiveVideo': videoCall ? 1 : 0,
+      });
+      await pc!.setLocalDescription(answer);
+      await ref.update({
+        'answer': {'sdp': answer.sdp, 'type': answer.type},
+        'status': 'accepted',
+        'answeredAt': FieldValue.serverTimestamp(),
+      });
+      flushWaiting();
+    } catch (error) {
+      debugPrint('Could not answer the call: $error');
+      note = 'تعذر الرد على المكالمة';
+      await hangup('ended');
+    }
+  }
+
+  void connected() {
+    if (ended || phase == 'connected') return;
+    stopRing();
+    timeout?.cancel();
+    answeredAt ??= DateTime.now();
+    speaker = videoCall;
+    Helper.setSpeakerphoneOn(speaker);
+    if (mounted) setState(() => phase = 'connected');
+    tick?.cancel();
+    tick = Timer.periodic(const Duration(seconds: 1), (_) {
+      if (mounted) setState(() => seconds++);
+    });
+  }
+
+  // Our side ends the call: the other phone hears about it through the call document.
+  Future<void> hangup(String status) async {
+    if (ended) return;
+    final real = status == 'ended' && phase == 'ringing'
+        ? 'declined'
+        : status == 'ended' && phase == 'calling'
+            ? 'cancelled'
+            : status;
+    try {
+      await ref.update({'status': real, 'endedAt': FieldValue.serverTimestamp()});
+    } catch (_) {}
+    if (!incoming && (phase == 'calling')) {
+      unawaited(server('cancelNotification', {'to': widget.peer, 'messageId': 'call_${ref.id}'}));
+    }
+    await finish(real);
+  }
+
+  Future<void> finish(String status) async {
+    if (ended) return;
+    ended = true;
+    final wasConnected = answeredAt != null;
+    final secs = wasConnected ? DateTime.now().difference(answeredAt!).inSeconds : 0;
+    stopRing();
+    tick?.cancel();
+    timeout?.cancel();
+    if (mounted) {
+      setState(() {
+        phase = 'over';
+        if (note.isEmpty) {
+          note = wasConnected
+              ? 'انتهت المكالمة'
+              : switch (status) {
+                  'declined' => incoming ? 'تم الرفض' : 'تم رفض المكالمة',
+                  'busy' => 'الخط مشغول',
+                  'missed' => incoming ? 'مكالمة فائتة' : 'لم يتم الرد',
+                  'cancelled' => incoming ? 'مكالمة فائتة' : 'تم إلغاء المكالمة',
+                  'failed' => 'تعذر الاتصال',
+                  _ => 'انتهت المكالمة',
+                };
+        }
+      });
+    }
+    unawaited(native.invokeMethod<void>('cancelCall', {'callId': ref.id}).catchError((Object _) {}));
+    final result = wasConnected
+        ? 'answered'
+        : incoming
+            ? (status == 'declined' ? 'declined' : 'missed')
+            : switch (status) {
+                'declined' => 'declined',
+                'busy' => 'busy',
+                'missed' => 'noanswer',
+                'cancelled' => 'cancelled',
+                _ => 'failed',
+              };
+    try {
+      await db.collection('users').doc(me).collection('calls').doc(ref.id).set({
+        'with': widget.peer,
+        'name': widget.peerName,
+        'video': videoCall,
+        'dir': incoming ? 'in' : 'out',
+        'result': result,
+        'secs': secs,
+        'at': FieldValue.serverTimestamp(),
+      });
+    } catch (_) {}
+    for (final t in local?.getTracks() ?? <MediaStreamTrack>[]) {
+      t.stop();
+    }
+    await Future<void>.delayed(const Duration(milliseconds: 1400));
+    if (mounted) Navigator.of(context).maybePop();
+  }
+
+  Widget round(IconData icon, VoidCallback? onTap,
+      {Color color = Colors.white24, double size = 60, Color iconColor = Colors.white}) {
+    return Material(
+      color: color,
+      shape: const CircleBorder(),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: onTap,
+        child: SizedBox(width: size, height: size, child: Icon(icon, size: size * 0.46, color: iconColor)),
+      ),
+    );
+  }
+
+  String get status {
+    switch (phase) {
+      case 'starting':
+        return 'جارٍ الاتصال...';
+      case 'calling':
+        return 'يرن...';
+      case 'ringing':
+        return videoCall ? 'مكالمة فيديو واردة' : 'مكالمة صوتية واردة';
+      case 'connecting':
+        return 'جارٍ الاتصال...';
+      case 'connected':
+        return '${(seconds ~/ 60).toString().padLeft(2, '0')}:${(seconds % 60).toString().padLeft(2, '0')}';
+      default:
+        return note;
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
-    void call(Contact c, bool video) => Navigator.push(
-          context,
-          MaterialPageRoute(builder: (_) => CallScreen(contact: c, video: video)),
-        );
+    final showRemote = videoCall && phase == 'connected' && remoteVideo;
+    final contact = Contact(widget.peerName.isEmpty ? '؟' : widget.peerName, '', '', 0,
+        memberColor(widget.peer), false,
+        uid: widget.peer);
+    return PopScope(
+      canPop: phase == 'over',
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) unawaited(hangup('ended'));
+      },
+      child: Theme(
+        data: ThemeData.dark(),
+        child: Scaffold(
+          backgroundColor: const Color(0xFF0B1B2E),
+          body: Stack(
+            children: [
+              Positioned.fill(
+                child: showRemote
+                    ? RTCVideoView(remoteView, objectFit: RTCVideoViewObjectFit.RTCVideoViewObjectFitCover)
+                    : const DecoratedBox(
+                        decoration: BoxDecoration(
+                          gradient: LinearGradient(
+                            colors: [Color(0xFF1B4B7A), Color(0xFF0B1B2E)],
+                            begin: Alignment.topCenter,
+                            end: Alignment.bottomCenter,
+                          ),
+                        ),
+                      ),
+              ),
+              SafeArea(
+                child: Column(
+                  children: [
+                    SizedBox(height: showRemote ? 18 : 70),
+                    if (!showRemote) Avatar(contact, radius: 70),
+                    SizedBox(height: showRemote ? 0 : 20),
+                    Text(widget.peerName,
+                        style: const TextStyle(
+                            fontSize: 28, fontWeight: FontWeight.w800, color: Colors.white)),
+                    const SizedBox(height: 8),
+                    Text(status, style: const TextStyle(fontSize: 16, color: Colors.white70)),
+                    const Spacer(),
+                    if (phase == 'ringing')
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+                        children: [
+                          round(Icons.call_end, () => unawaited(hangup('ended')),
+                              color: Colors.red, size: 74),
+                          round(videoCall ? Icons.videocam : Icons.call, () => unawaited(accept()),
+                              color: const Color(0xFF2EBD59), size: 74),
+                        ],
+                      )
+                    else if (phase != 'over')
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+                        children: [
+                          round(muted ? Icons.mic_off : Icons.mic, () {
+                            setState(() => muted = !muted);
+                            for (final t in local?.getAudioTracks() ?? <MediaStreamTrack>[]) {
+                              t.enabled = !muted;
+                            }
+                          }, color: muted ? blue : Colors.white24),
+                          if (videoCall)
+                            round(cameraOn ? Icons.videocam : Icons.videocam_off, () {
+                              setState(() => cameraOn = !cameraOn);
+                              for (final t in local?.getVideoTracks() ?? <MediaStreamTrack>[]) {
+                                t.enabled = cameraOn;
+                              }
+                            }, color: cameraOn ? Colors.white24 : blue),
+                          if (videoCall)
+                            round(Icons.cameraswitch, () {
+                              final tracks = local?.getVideoTracks() ?? <MediaStreamTrack>[];
+                              if (tracks.isNotEmpty) Helper.switchCamera(tracks.first);
+                            }),
+                          round(speaker ? Icons.volume_up : Icons.volume_down, () {
+                            setState(() => speaker = !speaker);
+                            Helper.setSpeakerphoneOn(speaker);
+                          }, color: speaker ? blue : Colors.white24),
+                          round(Icons.call_end, () => unawaited(hangup('ended')),
+                              color: Colors.red, size: 66),
+                        ],
+                      ),
+                    const SizedBox(height: 46),
+                  ],
+                ),
+              ),
+              if (videoCall && local != null && cameraOn && phase != 'ringing' && phase != 'over')
+                Positioned(
+                  top: MediaQuery.of(context).padding.top + 14,
+                  left: 14,
+                  width: 108,
+                  height: 152,
+                  child: ClipRRect(
+                    borderRadius: BorderRadius.circular(16),
+                    child: RTCVideoView(localView,
+                        mirror: true,
+                        objectFit: RTCVideoViewObjectFit.RTCVideoViewObjectFitCover),
+                  ),
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+// The list of the calls of this account (made, received and missed).
+class CallsPage extends StatelessWidget {
+  const CallsPage({super.key});
+
+  static String lengthOf(int secs) =>
+      '${(secs ~/ 60).toString().padLeft(2, '0')}:${(secs % 60).toString().padLeft(2, '0')}';
+
+  @override
+  Widget build(BuildContext context) {
+    final me = FirebaseAuth.instance.currentUser!.uid;
     return Column(
       children: [
         const Header('المكالمات 📞'),
         Expanded(
-          child: ListView(
-            padding: const EdgeInsets.all(12),
-            children: [
-              for (final c in contacts)
-                Card(
-                  color: surface,
-                  margin: const EdgeInsets.only(bottom: 10),
-                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-                  child: ListTile(
-                    contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
-                    leading: Avatar(c, radius: 26),
-                    title: Text(c.name, style: const TextStyle(fontWeight: FontWeight.bold)),
-                    subtitle: Text(c.time, style: const TextStyle(color: grey)),
-                    trailing: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        IconButton(
-                            onPressed: () => call(c, false),
-                            icon: const Icon(Icons.call_rounded, color: blue)),
-                        IconButton(
-                            onPressed: () => call(c, true),
-                            icon: const Icon(Icons.videocam_rounded, color: blue)),
-                      ],
-                    ),
+          child: StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
+            stream: db
+                .collection('users')
+                .doc(me)
+                .collection('calls')
+                .orderBy('at', descending: true)
+                .limit(60)
+                .snapshots(),
+            builder: (context, snap) {
+              final docs = snap.data?.docs ?? [];
+              if (docs.isEmpty) {
+                return const Center(
+                  child: Padding(
+                    padding: EdgeInsets.all(30),
+                    child: Text('لا توجد مكالمات بعد.\nاضغط على أيقونة الهاتف داخل أي محادثة لتبدأ مكالمة.',
+                        textAlign: TextAlign.center, style: TextStyle(color: grey, fontSize: 16)),
                   ),
-                ),
-            ],
+                );
+              }
+              return ListView(
+                padding: const EdgeInsets.all(12),
+                children: [
+                  for (final d in docs)
+                    () {
+                      final m = d.data();
+                      final result = '${m['result']}';
+                      final bad = result == 'missed';
+                      final incoming = m['dir'] == 'in';
+                      final video = m['video'] == true;
+                      final name = '${m['name'] ?? ''}';
+                      final peer = '${m['with'] ?? ''}';
+                      final at = (m['at'] as Timestamp?)?.toDate();
+                      final text = switch (result) {
+                        'answered' => lengthOf((m['secs'] as num?)?.toInt() ?? 0),
+                        'declined' => 'مرفوضة',
+                        'missed' => 'فائتة',
+                        'noanswer' => 'لم يتم الرد',
+                        'cancelled' => 'ملغاة',
+                        'busy' => 'مشغول',
+                        _ => 'فشلت',
+                      };
+                      return Card(
+                        color: surface,
+                        margin: const EdgeInsets.only(bottom: 10),
+                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+                        child: ListTile(
+                          contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+                          leading: Avatar(
+                              Contact(name.isEmpty ? '؟' : name, '', '', 0, memberColor(peer), false,
+                                  uid: peer),
+                              radius: 26),
+                          title: Text(name,
+                              style: TextStyle(
+                                  fontWeight: FontWeight.bold, color: bad ? Colors.red : navy)),
+                          subtitle: Row(
+                            children: [
+                              Icon(
+                                bad
+                                    ? Icons.call_missed
+                                    : incoming
+                                        ? Icons.call_received
+                                        : Icons.call_made,
+                                size: 16,
+                                color: bad ? Colors.red : grey,
+                              ),
+                              const SizedBox(width: 4),
+                              Flexible(
+                                child: Text(
+                                  '$text${at == null ? '' : ' • ${dayLabel(at)} ${formatClock(at)}'}',
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(color: grey, fontSize: 12.5),
+                                ),
+                              ),
+                            ],
+                          ),
+                          trailing: IconButton(
+                            onPressed: peer.isEmpty ? null : () => startCall(context, peer, name, video),
+                            icon: Icon(video ? Icons.videocam_rounded : Icons.call_rounded,
+                                color: blue),
+                          ),
+                        ),
+                      );
+                    }(),
+                ],
+              );
+            },
           ),
         ),
       ],
@@ -11187,95 +11892,6 @@ class CallsPage extends StatelessWidget {
   }
 }
 
-class CallScreen extends StatefulWidget {
-  const CallScreen({super.key, required this.contact, required this.video});
-  final Contact contact;
-  final bool video;
-
-  @override
-  State<CallScreen> createState() => _CallScreenState();
-}
-
-class _CallScreenState extends State<CallScreen> {
-  int seconds = 0;
-  bool muted = false;
-  bool speaker = false;
-  late final Timer timer;
-
-  @override
-  void initState() {
-    super.initState();
-    Sfx.play('ring');
-    timer = Timer.periodic(const Duration(seconds: 1), (_) => setState(() => seconds++));
-  }
-
-  @override
-  void dispose() {
-    timer.cancel();
-    super.dispose();
-  }
-
-  Widget round(IconData icon, Color color, VoidCallback onTap) {
-    return Material(
-      color: color,
-      shape: const CircleBorder(),
-      clipBehavior: Clip.antiAlias,
-      child: InkWell(
-        onTap: onTap,
-        child: Padding(
-          padding: const EdgeInsets.all(20),
-          child: Icon(icon, size: 30, color: Colors.white),
-        ),
-      ),
-    );
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final time =
-        '${(seconds ~/ 60).toString().padLeft(2, '0')}:${(seconds % 60).toString().padLeft(2, '0')}';
-    return Theme(
-      data: ThemeData.dark(),
-      child: Scaffold(
-      body: Container(
-        width: double.infinity,
-        decoration: const BoxDecoration(
-          gradient: LinearGradient(
-            colors: [Color(0xFF4A2C9D), bg],
-            begin: Alignment.topCenter,
-            end: Alignment.bottomCenter,
-          ),
-        ),
-        child: SafeArea(
-          child: Column(
-            children: [
-              const SizedBox(height: 70),
-              Avatar(widget.contact, radius: 70),
-              const SizedBox(height: 20),
-              Text(widget.contact.name,
-                  style: const TextStyle(fontSize: 32, fontWeight: FontWeight.bold)),
-              const SizedBox(height: 8),
-              Text('${widget.video ? 'فيديو' : 'صوت'} (تجريبي)  $time',
-                  style: const TextStyle(color: Colors.white70)),
-              const Spacer(),
-              Row(
-                mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-                children: [
-                  round(muted ? Icons.mic_off : Icons.mic, muted ? blue : Colors.white24,
-                      () => setState(() => muted = !muted)),
-                  round(Icons.call_end, Colors.red, () => Navigator.pop(context)),
-                  round(Icons.volume_up, speaker ? blue : Colors.white24,
-                      () => setState(() => speaker = !speaker)),
-                ],
-              ),
-              const SizedBox(height: 50),
-            ],
-          ),
-        ),
-      ),
-    ));
-  }
-}
 
 class ReelsPage extends StatefulWidget {
   const ReelsPage({super.key});
