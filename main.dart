@@ -280,6 +280,13 @@ const soundFor = {'👍': 'like', '❤️': 'heart', '😂': 'laugh', '😘': 'k
 
 class Sfx {
   static final player = AudioPlayer();
+  static final _cached = <String, String>{};
+
+  static Future<void> stop() async {
+    try {
+      await player.stop();
+    } catch (_) {}
+  }
 
   // A file in sounds/ wins; otherwise the sound is generated here.
   static Future<void> play(String name) async {
@@ -293,6 +300,12 @@ class Sfx {
       }
     }
     try {
+      final saved = _cached[name];
+      if (saved != null && File(saved).existsSync()) {
+        await player.stop();
+        await player.play(DeviceFileSource(saved));
+        return;
+      }
       final dir = await getTemporaryDirectory();
       final File file;
       if (asset.isEmpty) {
@@ -304,6 +317,7 @@ class Sfx {
         final data = await rootBundle.load(asset);
         await file.writeAsBytes(data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes));
       }
+      _cached[name] = file.path;
       await player.stop();
       await player.play(DeviceFileSource(file.path));
     } catch (_) {}
@@ -11350,9 +11364,11 @@ class _CallPageState extends State<CallPage> {
 
   void startRing() {
     ringTimer?.cancel();
+    // Only the person who is being called hears the ringtone.
+    if (!incoming) return;
     void once() {
       Sfx.play('ring');
-      if (incoming) HapticFeedback.vibrate();
+      HapticFeedback.vibrate();
     }
 
     once();
@@ -11362,6 +11378,7 @@ class _CallPageState extends State<CallPage> {
   void stopRing() {
     ringTimer?.cancel();
     ringTimer = null;
+    unawaited(Sfx.stop());
   }
 
   Future<bool> getMedia() async {
