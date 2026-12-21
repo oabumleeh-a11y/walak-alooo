@@ -9,6 +9,9 @@ sed -i 's/android:label="[^"]*"/android:label="ولك الووو"/' app/android/
 sed -i '/<manifest/a <uses-permission android:name="android.permission.INTERNET"/>' app/android/app/src/main/AndroidManifest.xml
 sed -i '/<manifest/a <uses-permission android:name="android.permission.RECORD_AUDIO"/>' app/android/app/src/main/AndroidManifest.xml
 sed -i '/<manifest/a <uses-permission android:name="android.permission.READ_CONTACTS"/>' app/android/app/src/main/AndroidManifest.xml
+for P in CAMERA MODIFY_AUDIO_SETTINGS USE_FULL_SCREEN_INTENT VIBRATE ACCESS_NETWORK_STATE BLUETOOTH BLUETOOTH_CONNECT CHANGE_NETWORK_STATE; do
+  sed -i "/<manifest/a <uses-permission android:name=\"android.permission.$P\"/>" app/android/app/src/main/AndroidManifest.xml
+done
 sed -i 's/<application/<application android:allowBackup="false" android:fullBackupContent="false"/' app/android/app/src/main/AndroidManifest.xml
 sed -i '/<manifest/a <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>' app/android/app/src/main/AndroidManifest.xml
 echo '<resources><string name="google_app_id">1:99013971560:android:1903e68456ee3da55c75dd</string><string name="gcm_defaultSenderId">99013971560</string><string name="google_api_key">AIzaSyCxTJ1yd2At-ZKW8Tx9i4bn8ykrwJpD8OM</string><string name="project_id">walak-alooo</string><string name="google_storage_bucket">walak-alooo.firebasestorage.app</string></resources>' > app/android/app/src/main/res/values/firebase.xml
@@ -52,8 +55,28 @@ import java.io.File
 import kotlin.concurrent.thread
 
 class MainActivity : FlutterActivity() {
+    private var callExtras: Map<String, Any>? = null
+
+    private fun takeCallExtras(intent: Intent?) {
+        val id = intent?.getStringExtra("callId") ?: return
+        callExtras = mapOf("callId" to id, "accept" to intent.getBooleanExtra("accept", false))
+        intent.removeExtra("callId")
+        intent.removeExtra("accept")
+        if (Build.VERSION.SDK_INT >= 27) {
+            setShowWhenLocked(true)
+            setTurnScreenOn(true)
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        takeCallExtras(intent)
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        takeCallExtras(intent)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val channel = NotificationChannel("walak", "ولك الووو", NotificationManager.IMPORTANCE_HIGH)
             if (resources.getIdentifier("notify", "raw", packageName) != 0) {
@@ -93,6 +116,17 @@ class MainActivity : FlutterActivity() {
                             val sms = Intent(Intent.ACTION_SENDTO, Uri.parse("smsto:" + Uri.encode(number)))
                             sms.putExtra("sms_body", call.argument<String>("body") ?: "")
                             startActivity(sms)
+                            result.success(null)
+                        }
+                        "pendingCall" -> {
+                            val x = callExtras
+                            callExtras = null
+                            result.success(x)
+                        }
+                        "cancelCall" -> {
+                            val id = call.argument<String>("callId") ?: ""
+                            getSystemService(NotificationManager::class.java)
+                                .cancel(("call_" + id).hashCode())
                             result.success(null)
                         }
                         "shareText" -> {
@@ -312,6 +346,17 @@ class Notify : BroadcastReceiver() {
         )
         val action = intent.getStringExtra("action")
 
+        if (action == "call") {
+            showCall(context, intent, notificationPrefs)
+            return
+        }
+        if (action == "call_cancel") {
+            val id = intent.getStringExtra("callId") ?: return
+            context.getSystemService(NotificationManager::class.java)
+                .cancel(("call_" + id).hashCode())
+            return
+        }
+
         // Store the cancellation marker as well as removing a visible notification.
         // This covers the race where the cancel push arrives before the original push.
         if (action == "cancel_notification" || action == "delete_notification") {
@@ -473,6 +518,63 @@ class Notify : BroadcastReceiver() {
             .notify(sender.hashCode(), builder.build())
     }
 
+    private fun showCall(context: Context, intent: Intent, prefs: SharedPreferences) {
+        val callId = intent.getStringExtra("callId") ?: return
+        if (!callId.all { it.isLetterOrDigit() || it == '_' || it == '-' }) return
+        if (prefs.getBoolean("declined_call_$callId", false)) return
+        // The app is open: it shows the call screen by itself.
+        if (isOpen(context)) return
+        val manager = context.getSystemService(NotificationManager::class.java)
+        if (Build.VERSION.SDK_INT >= 26) {
+            val channel = android.app.NotificationChannel(
+                "walak_call", "المكالمات", NotificationManager.IMPORTANCE_HIGH)
+            channel.description = "المكالمات الواردة"
+            channel.enableVibration(true)
+            channel.vibrationPattern = longArrayOf(0, 700, 500, 700, 500, 700)
+            channel.lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+            val ring = android.media.RingtoneManager.getDefaultUri(android.media.RingtoneManager.TYPE_RINGTONE)
+            channel.setSound(ring, android.media.AudioAttributes.Builder()
+                .setUsage(android.media.AudioAttributes.USAGE_NOTIFICATION_RINGTONE)
+                .setContentType(android.media.AudioAttributes.CONTENT_TYPE_SONIFICATION).build())
+            manager.createNotificationChannel(channel)
+        }
+        val id = ("call_" + callId).hashCode()
+        val title = intent.getStringExtra("title") ?: "ولك الووو"
+        val body = intent.getStringExtra("body") ?: "مكالمة واردة"
+        val flags = PendingIntent.FLAG_UPDATE_CURRENT or
+            (if (Build.VERSION.SDK_INT >= 23) PendingIntent.FLAG_IMMUTABLE else 0)
+
+        fun open(accept: Boolean, code: Int): PendingIntent {
+            val launch = context.packageManager.getLaunchIntentForPackage(context.packageName)!!
+            launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            launch.putExtra("callId", callId)
+            launch.putExtra("accept", accept)
+            return PendingIntent.getActivity(context, id + code, launch, flags)
+        }
+        val declineIntent = Intent(context, CallAction::class.java)
+        declineIntent.putExtra("callId", callId)
+        val decline = PendingIntent.getBroadcast(context, id + 3, declineIntent, flags)
+
+        val builder = if (Build.VERSION.SDK_INT >= 26)
+            Notification.Builder(context, "walak_call") else Notification.Builder(context)
+        builder.setSmallIcon(context.resources.getIdentifier("ic_notify", "drawable", context.packageName))
+            .setContentTitle(title)
+            .setContentText(body)
+            .setCategory(Notification.CATEGORY_CALL)
+            .setOngoing(true)
+            .setAutoCancel(true)
+            .setPriority(Notification.PRIORITY_MAX)
+            .setVisibility(Notification.VISIBILITY_PUBLIC)
+            .setContentIntent(open(false, 1))
+            .setFullScreenIntent(open(false, 2), true)
+            .addAction(Notification.Action.Builder(null, "رفض", decline).build())
+            .addAction(Notification.Action.Builder(null, "رد", open(true, 4)).build())
+        if (Build.VERSION.SDK_INT >= 26) builder.setTimeoutAfter(40000)
+        val notification = builder.build()
+        notification.flags = notification.flags or Notification.FLAG_INSISTENT
+        manager.notify(id, notification)
+    }
+
     private fun isOpen(context: Context): Boolean {
         if (context.getSystemService(KeyguardManager::class.java).isKeyguardLocked) return false
         val running = context.getSystemService(ActivityManager::class.java).runningAppProcesses
@@ -499,6 +601,25 @@ class Notify : BroadcastReceiver() {
     }
 }
 KOTLIN
+cat > app/android/app/src/main/kotlin/com/walakalooo/walak_alooo/CallAction.kt <<'KOTLIN'
+package com.walakalooo.walak_alooo
+
+import android.app.NotificationManager
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+
+class CallAction : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        val id = intent.getStringExtra("callId") ?: return
+        context.getSharedPreferences("walak_notifications", Context.MODE_PRIVATE)
+            .edit().putBoolean("declined_call_$id", true).apply()
+        context.getSystemService(NotificationManager::class.java)
+            .cancel(("call_" + id).hashCode())
+    }
+}
+KOTLIN
+sed -i 's#</application>#<receiver android:name=".CallAction" android:exported="false"/></application>#' app/android/app/src/main/AndroidManifest.xml
 sed -i 's#</application>#<receiver android:name=".Notify" android:exported="true" android:permission="com.google.android.c2dm.permission.SEND"><intent-filter><action android:name="com.google.android.c2dm.intent.RECEIVE"/></intent-filter></receiver></application>#' app/android/app/src/main/AndroidManifest.xml
 if [ -f icon.png ]; then
   for d in app/android/app/src/main/res/mipmap-*; do
@@ -522,7 +643,7 @@ if [ -f ic_notify.png ]; then
   cp ic_notify.png $RES/drawable-xxxhdpi/ic_notify.png
 fi
 cd app
-flutter pub add firebase_core firebase_auth cloud_firestore record audioplayers path_provider image_picker firebase_messaging http file_selector google_mlkit_subject_segmentation video_player just_waveform crypto
+flutter pub add firebase_core firebase_auth cloud_firestore record audioplayers path_provider image_picker firebase_messaging http file_selector google_mlkit_subject_segmentation video_player just_waveform crypto flutter_webrtc
 cp ../icon.png icon.png
 for d in sounds clips stickers; do
   mkdir -p $d
