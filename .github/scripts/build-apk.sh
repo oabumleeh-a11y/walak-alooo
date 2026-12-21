@@ -21,6 +21,7 @@ echo '<vector xmlns:android="http://schemas.android.com/apk/res/android" android
 sed -i 's#</application>#<meta-data android:name="com.google.firebase.messaging.default_notification_icon" android:resource="@drawable/ic_notify"/><meta-data android:name="com.google.firebase.messaging.default_notification_channel_id" android:value="walak"/><meta-data android:name="com.google.mlkit.vision.DEPENDENCIES" android:value="subject_segment"/></application>#' app/android/app/src/main/AndroidManifest.xml
 echo '<resources xmlns:tools="http://schemas.android.com/tools" tools:keep="@raw/*,@drawable/ic_notify"/>' > $RES/raw/keep.xml
 if [ -f sounds/notify.mp3 ]; then cp sounds/notify.mp3 $RES/raw/notify.mp3; fi
+if [ -f sounds/call.mp3 ]; then cp sounds/call.mp3 $RES/raw/call.mp3; fi
 cat > app/android/app/src/main/kotlin/com/walakalooo/walak_alooo/MainActivity.kt <<'KOTLIN'
 package com.walakalooo.walak_alooo
 
@@ -527,12 +528,14 @@ class Notify : BroadcastReceiver() {
         val manager = context.getSystemService(NotificationManager::class.java)
         if (Build.VERSION.SDK_INT >= 26) {
             val channel = android.app.NotificationChannel(
-                "walak_call", "المكالمات", NotificationManager.IMPORTANCE_HIGH)
+                "walak_call2", "المكالمات", NotificationManager.IMPORTANCE_HIGH)
             channel.description = "المكالمات الواردة"
             channel.enableVibration(true)
             channel.vibrationPattern = longArrayOf(0, 700, 500, 700, 500, 700)
             channel.lockscreenVisibility = Notification.VISIBILITY_PUBLIC
-            val ring = android.media.RingtoneManager.getDefaultUri(android.media.RingtoneManager.TYPE_RINGTONE)
+            val ring = if (context.resources.getIdentifier("call", "raw", context.packageName) != 0)
+                android.net.Uri.parse("android.resource://" + context.packageName + "/raw/call")
+            else android.media.RingtoneManager.getDefaultUri(android.media.RingtoneManager.TYPE_RINGTONE)
             channel.setSound(ring, android.media.AudioAttributes.Builder()
                 .setUsage(android.media.AudioAttributes.USAGE_NOTIFICATION_RINGTONE)
                 .setContentType(android.media.AudioAttributes.CONTENT_TYPE_SONIFICATION).build())
@@ -556,7 +559,7 @@ class Notify : BroadcastReceiver() {
         val decline = PendingIntent.getBroadcast(context, id + 3, declineIntent, flags)
 
         val builder = if (Build.VERSION.SDK_INT >= 26)
-            Notification.Builder(context, "walak_call") else Notification.Builder(context)
+            Notification.Builder(context, "walak_call2") else Notification.Builder(context)
         builder.setSmallIcon(context.resources.getIdentifier("ic_notify", "drawable", context.packageName))
             .setContentTitle(title)
             .setContentText(body)
