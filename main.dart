@@ -780,6 +780,20 @@ class _ProfilePageState extends State<ProfilePage> {
 
   late final mine = db.collection('users').doc(user.uid);
   late final profile = mine.snapshots();
+  String phoneValue = '';
+
+  @override
+  void initState() {
+    super.initState();
+    loadPhone();
+  }
+
+  Future<void> loadPhone() async {
+    try {
+      final v = '${(await mine.collection('private').doc('info').get()).data()?['phone'] ?? ''}';
+      if (mounted) setState(() => phoneValue = v);
+    } catch (_) {}
+  }
 
   Future<void> changeUsername() async {
     final input = TextEditingController(
@@ -1013,6 +1027,7 @@ class _ProfilePageState extends State<ProfilePage> {
     if (value.isNotEmpty && normalizePhone(value).isEmpty) return say('رقم الهاتف غير صحيح');
     try {
       await savePhone(user.uid, value);
+      unawaited(loadPhone());
       say(value.isEmpty ? 'تم حذف الرقم' : 'تم حفظ الرقم ✅');
     } on StateError catch (_) {
       say('هذا الرقم مسجّل لحساب آخر');
@@ -1073,6 +1088,42 @@ class _ProfilePageState extends State<ProfilePage> {
     if (mounted) setState(() => busy = false);
   }
 
+  // One line of the profile card: what it is, what it says now, and a tap to change it.
+  Widget editRow(IconData icon, String label, String value, VoidCallback? onTap,
+      {bool last = false}) {
+    return Column(
+      children: [
+        InkWell(
+          onTap: onTap,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 13),
+            child: Row(
+              children: [
+                Icon(icon, size: 21, color: blue),
+                const SizedBox(width: 12),
+                Text(label, style: const TextStyle(fontSize: 15, color: navy)),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Text(
+                    value.isEmpty ? 'غير محدد' : value,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    textAlign: TextAlign.end,
+                    style: TextStyle(
+                        fontSize: 14, color: value.isEmpty ? const Color(0xFFB0BCC8) : grey),
+                  ),
+                ),
+                const SizedBox(width: 6),
+                const Icon(Icons.chevron_left, size: 20, color: Color(0xFFB0BCC8)),
+              ],
+            ),
+          ),
+        ),
+        if (!last) const Divider(height: 1, indent: 49, color: Color(0xFFEDF2F7)),
+      ],
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final name = user.displayName ?? '';
@@ -1104,36 +1155,39 @@ class _ProfilePageState extends State<ProfilePage> {
                 children: [
                   Text('${data?['name'] ?? shown}',
                       textAlign: TextAlign.center,
-                      style: const TextStyle(fontSize: 26, fontWeight: FontWeight.bold)),
+                      style: const TextStyle(
+                          fontSize: 28, fontWeight: FontWeight.w800, color: navy)),
+                  if ('${data?['bio'] ?? ''}'.isNotEmpty) BioBubble('${data!['bio']}'),
                   if ('${data?['nickname'] ?? ''}'.isNotEmpty)
                     NicknameTag('${data!['nickname']}'),
-                  if ('${data?['bio'] ?? ''}'.isNotEmpty) BioBubble('${data!['bio']}'),
                   if ('${data?['username'] ?? ''}'.isNotEmpty)
-                    Text('@${data!['username']}', style: const TextStyle(color: grey)),
-                  TextButton.icon(
-                    onPressed: data == null ? null : changeUsername,
-                    icon: const Icon(Icons.alternate_email, size: 18),
-                    label: const Text('اسم المستخدم'),
-                  ),
-                  TextButton.icon(
-                    onPressed: data == null ? null : () => changeBio('${data['bio'] ?? ''}'),
-                    icon: const Icon(Icons.short_text, size: 18),
-                    label: const Text('الكتابة تحت اسمي'),
-                  ),
-                  TextButton.icon(
-                    onPressed: data == null ? null : () => changeName(data),
-                    icon: const Icon(Icons.edit, size: 18),
-                    label: const Text('تغيير الاسم'),
-                  ),
-                  TextButton.icon(
-                    onPressed: data == null ? null : () => changeNickname('${data['nickname'] ?? ''}'),
-                    icon: const Icon(Icons.auto_awesome, size: 18),
-                    label: const Text('اللقب'),
-                  ),
-                  TextButton.icon(
-                    onPressed: changePhone,
-                    icon: const Icon(Icons.phone_outlined, size: 18),
-                    label: const Text('رقم الهاتف'),
+                    Padding(
+                      padding: const EdgeInsets.only(top: 8),
+                      child: Text('@${data!['username']}', style: const TextStyle(color: grey)),
+                    ),
+                  const SizedBox(height: 18),
+                  Container(
+                    decoration: BoxDecoration(
+                      color: Colors.white,
+                      borderRadius: BorderRadius.circular(20),
+                      border: Border.all(color: const Color(0xFFE3ECF5)),
+                    ),
+                    clipBehavior: Clip.antiAlias,
+                    child: Column(
+                      children: [
+                        editRow(Icons.edit_outlined, 'الاسم', '${data?['name'] ?? shown}',
+                            data == null ? null : () => changeName(data)),
+                        editRow(Icons.auto_awesome, 'اللقب', '${data?['nickname'] ?? ''}',
+                            data == null ? null : () => changeNickname('${data['nickname'] ?? ''}')),
+                        editRow(Icons.chat_bubble_outline, 'الكتابة تحت اسمي', '${data?['bio'] ?? ''}',
+                            data == null ? null : () => changeBio('${data['bio'] ?? ''}')),
+                        editRow(Icons.alternate_email, 'اسم المستخدم',
+                            '${data?['username'] ?? ''}'.isEmpty ? '' : '@${data!['username']}',
+                            data == null ? null : changeUsername),
+                        editRow(Icons.phone_outlined, 'رقم الهاتف', phoneValue, changePhone,
+                            last: true),
+                      ],
+                    ),
                   ),
                 ],
               );
@@ -4263,7 +4317,7 @@ class _NicknameTagState extends State<NicknameTag> with SingleTickerProviderStat
   Widget build(BuildContext context) {
     final small = widget.compact;
     return Padding(
-      padding: EdgeInsets.only(top: small ? 2 : 9),
+      padding: EdgeInsets.only(top: small ? 2 : 12),
       child: Container(
         padding: const EdgeInsets.all(1.6),
         decoration: BoxDecoration(
@@ -4273,7 +4327,7 @@ class _NicknameTagState extends State<NicknameTag> with SingleTickerProviderStat
           boxShadow: const [BoxShadow(color: Color(0x55FFC247), blurRadius: 14, spreadRadius: 1)],
         ),
         child: Container(
-          padding: EdgeInsets.symmetric(horizontal: small ? 14 : 20, vertical: small ? 5 : 8),
+          padding: EdgeInsets.symmetric(horizontal: small ? 14 : 17, vertical: small ? 5 : 6.5),
           decoration: BoxDecoration(
             gradient: const LinearGradient(
               colors: [Color(0xFF1E4068), Color(0xFF0B1B2E)],
@@ -4285,9 +4339,8 @@ class _NicknameTagState extends State<NicknameTag> with SingleTickerProviderStat
           child: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
-              Icon(Icons.workspace_premium_rounded,
-                  size: small ? 16 : 22, color: const Color(0xFFFFC247)),
-              SizedBox(width: small ? 7 : 10),
+              Icon(Icons.auto_awesome, size: small ? 13 : 15, color: const Color(0xFFFFC247)),
+              SizedBox(width: small ? 7 : 8),
               Flexible(
                 child: AnimatedBuilder(
                   animation: shine,
@@ -4304,13 +4357,13 @@ class _NicknameTagState extends State<NicknameTag> with SingleTickerProviderStat
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
-                          fontSize: small ? 13.5 : 17,
+                          fontSize: small ? 13.5 : 14.5,
                           fontWeight: FontWeight.w900,
                           letterSpacing: 0.6)),
                 ),
               ),
-              SizedBox(width: small ? 7 : 10),
-              Icon(Icons.auto_awesome, size: small ? 13 : 17, color: const Color(0xFFFFC247)),
+              SizedBox(width: small ? 7 : 8),
+              Icon(Icons.auto_awesome, size: small ? 13 : 15, color: const Color(0xFFFFC247)),
             ],
           ),
         ),
@@ -4362,11 +4415,11 @@ class BioBubble extends StatelessWidget {
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: tailAlign == Alignment.topCenter
             ? CrossAxisAlignment.center
-            : CrossAxisAlignment.end,
+            : CrossAxisAlignment.start,
         children: [
           Padding(
-            padding: EdgeInsets.only(
-                right: tailAlign == Alignment.topCenter ? 0 : 22),
+            padding: EdgeInsetsDirectional.only(
+                start: tailAlign == Alignment.topCenter ? 0 : 22),
             child: CustomPaint(size: const Size(16, 8), painter: const BubbleTail(fill, edge)),
           ),
           Transform.translate(
@@ -4509,14 +4562,14 @@ class PersonPage extends StatelessWidget {
                         color: navy,
                       ),
                     ),
+                    if (bio.isNotEmpty) BioBubble(bio),
                     if ('${data?['nickname'] ?? ''}'.isNotEmpty)
                       NicknameTag('${data!['nickname']}'),
                     if (username.isNotEmpty)
                       Padding(
-                        padding: const EdgeInsets.only(top: 6),
+                        padding: const EdgeInsets.only(top: 8),
                         child: Text('@$username', style: const TextStyle(color: grey)),
                       ),
-                    if (bio.isNotEmpty) BioBubble(bio),
                   ],
                 ),
               ),
