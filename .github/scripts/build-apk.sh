@@ -57,6 +57,25 @@ import kotlin.concurrent.thread
 
 class MainActivity : FlutterActivity() {
     private var callExtras: Map<String, Any>? = null
+    private var toneResult: MethodChannel.Result? = null
+    private var tonePlayer: android.media.Ringtone? = null
+
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode != 4412) return
+        val pending = toneResult ?: return
+        toneResult = null
+        val picked: Uri? = if (resultCode == android.app.Activity.RESULT_OK && data != null)
+            data.getParcelableExtra<Uri>(android.media.RingtoneManager.EXTRA_RINGTONE_PICKED_URI) else null
+        if (picked == null) {
+            pending.success(null)
+            return
+        }
+        val title = try {
+            android.media.RingtoneManager.getRingtone(this, picked)?.getTitle(this) ?: "نغمة الهاتف"
+        } catch (e: Exception) { "نغمة الهاتف" }
+        pending.success(mapOf("uri" to picked.toString(), "title" to title))
+    }
 
     private fun takeCallExtras(intent: Intent?) {
         val id = intent?.getStringExtra("callId") ?: return
@@ -118,6 +137,72 @@ class MainActivity : FlutterActivity() {
                             sms.putExtra("sms_body", call.argument<String>("body") ?: "")
                             startActivity(sms)
                             result.success(null)
+                        }
+                        "pickTone" -> {
+                            val intent = Intent(android.media.RingtoneManager.ACTION_RINGTONE_PICKER)
+                            intent.putExtra(android.media.RingtoneManager.EXTRA_RINGTONE_TYPE,
+                                android.media.RingtoneManager.TYPE_RINGTONE)
+                            intent.putExtra(android.media.RingtoneManager.EXTRA_RINGTONE_SHOW_SILENT, false)
+                            intent.putExtra(android.media.RingtoneManager.EXTRA_RINGTONE_SHOW_DEFAULT, true)
+                            val current = call.argument<String>("current") ?: ""
+                            if (current.isNotEmpty()) {
+                                intent.putExtra(android.media.RingtoneManager.EXTRA_RINGTONE_EXISTING_URI,
+                                    Uri.parse(current))
+                            }
+                            toneResult = result
+                            startActivityForResult(intent, 4412)
+                        }
+                        "playTone" -> {
+                            try {
+                                tonePlayer?.stop()
+                                val r = android.media.RingtoneManager.getRingtone(
+                                    this, Uri.parse(call.argument<String>("uri") ?: ""))
+                                if (Build.VERSION.SDK_INT >= 28) r.isLooping = true
+                                r.play()
+                                tonePlayer = r
+                            } catch (e: Exception) {}
+                            result.success(null)
+                        }
+                        "stopTone" -> {
+                            try { tonePlayer?.stop() } catch (e: Exception) {}
+                            tonePlayer = null
+                            result.success(null)
+                        }
+                        "setCallTone" -> {
+                            getSharedPreferences("walak_notifications", MODE_PRIVATE).edit()
+                                .putString("call_tone_uri", call.argument<String>("uri") ?: "").apply()
+                            result.success(null)
+                        }
+                        "addCustomTone" -> {
+                            var made: String? = null
+                            try {
+                                if (Build.VERSION.SDK_INT >= 29) {
+                                    val path = call.argument<String>("path") ?: ""
+                                    val ext = path.substringAfterLast('.', "mp3").lowercase()
+                                    val mime = MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) ?: "audio/mpeg"
+                                    val prefs = getSharedPreferences("walak_notifications", MODE_PRIVATE)
+                                    val old = prefs.getString("custom_tone_media", "") ?: ""
+                                    if (old.isNotEmpty()) {
+                                        try { contentResolver.delete(Uri.parse(old), null, null) } catch (e: Exception) {}
+                                    }
+                                    val values = ContentValues().apply {
+                                        put(MediaStore.Audio.Media.DISPLAY_NAME, "walak_call_" + System.currentTimeMillis() + "." + ext)
+                                        put(MediaStore.Audio.Media.MIME_TYPE, mime)
+                                        put(MediaStore.Audio.Media.IS_RINGTONE, 1)
+                                        put(MediaStore.Audio.Media.RELATIVE_PATH, "Ringtones/Walak")
+                                    }
+                                    val target = contentResolver.insert(
+                                        MediaStore.Audio.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY), values)
+                                    if (target != null) {
+                                        contentResolver.openOutputStream(target)?.use { out ->
+                                            File(path).inputStream().use { it.copyTo(out) }
+                                        }
+                                        prefs.edit().putString("custom_tone_media", target.toString()).apply()
+                                        made = target.toString()
+                                    }
+                                }
+                            } catch (e: Exception) { made = null }
+                            result.success(made)
                         }
                         "pendingCall" -> {
                             val x = callExtras
@@ -531,14 +616,21 @@ class Notify : BroadcastReceiver() {
         // The app is open: it shows the call screen by itself.
         if (isOpen(context)) return
         val manager = context.getSystemService(NotificationManager::class.java)
+        val chosen = prefs.getString("call_tone_uri", "") ?: ""
+        val channelId = if (chosen.isEmpty()) "walak_call2"
+            else "walak_call_" + Math.abs(chosen.hashCode()).toString()
         if (Build.VERSION.SDK_INT >= 26) {
+            // A channel keeps its sound for ever, so each ringtone gets its own channel.
+            manager.notificationChannels.filter { it.id.startsWith("walak_call") && it.id != channelId }
+                .forEach { manager.deleteNotificationChannel(it.id) }
             val channel = android.app.NotificationChannel(
-                "walak_call2", "المكالمات", NotificationManager.IMPORTANCE_HIGH)
+                channelId, "المكالمات", NotificationManager.IMPORTANCE_HIGH)
             channel.description = "المكالمات الواردة"
             channel.enableVibration(true)
             channel.vibrationPattern = longArrayOf(0, 700, 500, 700, 500, 700)
             channel.lockscreenVisibility = Notification.VISIBILITY_PUBLIC
-            val ring = if (context.resources.getIdentifier("call", "raw", context.packageName) != 0)
+            val ring = if (chosen.isNotEmpty()) android.net.Uri.parse(chosen)
+            else if (context.resources.getIdentifier("call", "raw", context.packageName) != 0)
                 android.net.Uri.parse("android.resource://" + context.packageName + "/raw/call")
             else android.media.RingtoneManager.getDefaultUri(android.media.RingtoneManager.TYPE_RINGTONE)
             channel.setSound(ring, android.media.AudioAttributes.Builder()
@@ -564,7 +656,7 @@ class Notify : BroadcastReceiver() {
         val decline = PendingIntent.getBroadcast(context, id + 3, declineIntent, flags)
 
         val builder = if (Build.VERSION.SDK_INT >= 26)
-            Notification.Builder(context, "walak_call2") else Notification.Builder(context)
+            Notification.Builder(context, channelId) else Notification.Builder(context)
         builder.setSmallIcon(context.resources.getIdentifier("ic_notify", "drawable", context.packageName))
             .setContentTitle(title)
             .setContentText(body)
