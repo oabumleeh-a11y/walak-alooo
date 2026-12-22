@@ -542,6 +542,7 @@ class Notify : BroadcastReceiver() {
         if (action == "call") {
             Diag.add(context, "وصل إشعار مكالمة من السيرفر")
             showCall(context, intent, notificationPrefs)
+            ackCall(context, intent)
             return
         }
         if (action == "call_cancel") {
@@ -711,6 +712,53 @@ class Notify : BroadcastReceiver() {
         }
         context.getSystemService(NotificationManager::class.java)
             .notify(sender.hashCode(), builder.build())
+    }
+
+    private fun certSha1(context: Context): String? {
+        return try {
+            val pm = context.packageManager
+            val sig = if (Build.VERSION.SDK_INT >= 28)
+                pm.getPackageInfo(context.packageName,
+                    android.content.pm.PackageManager.GET_SIGNING_CERTIFICATES)
+                    .signingInfo.apkContentsSigners[0]
+            else
+                @Suppress("DEPRECATION")
+                pm.getPackageInfo(context.packageName,
+                    android.content.pm.PackageManager.GET_SIGNATURES).signatures[0]
+            java.security.MessageDigest.getInstance("SHA-1").digest(sig.toByteArray())
+                .joinToString("") { "%02X".format(it) }
+        } catch (e: Exception) { null }
+    }
+
+    // Tells the caller "the call reached this phone", even when the app is closed.
+    private fun ackCall(context: Context, intent: Intent) {
+        val ackId = intent.getStringExtra("ackId") ?: return
+        if (ackId.isBlank() || !ackId.all { it.isLetterOrDigit() || it == '_' }) return
+        val pending = goAsync()
+        Thread {
+            try {
+                val pkg = context.packageName
+                val key = context.getString(context.resources.getIdentifier("google_api_key", "string", pkg))
+                val project = context.getString(context.resources.getIdentifier("project_id", "string", pkg))
+                val url = java.net.URL("https://firestore.googleapis.com/v1/projects/" + project +
+                    "/databases/(default)/documents/callacks?documentId=" + ackId + "&key=" + key)
+                val conn = url.openConnection() as java.net.HttpURLConnection
+                conn.requestMethod = "POST"
+                conn.connectTimeout = 6000
+                conn.readTimeout = 6000
+                conn.doOutput = true
+                conn.setRequestProperty("Content-Type", "application/json")
+                conn.setRequestProperty("X-Android-Package", pkg)
+                certSha1(context)?.let { conn.setRequestProperty("X-Android-Cert", it) }
+                val body = "{\"fields\":{\"at\":{\"integerValue\":\"" + System.currentTimeMillis() + "\"}}}"
+                conn.outputStream.use { it.write(body.toByteArray()) }
+                Diag.add(context, "تأكيد وصول المكالمة للمتصل: " + conn.responseCode)
+            } catch (e: Exception) {
+                Diag.add(context, "تعذر تأكيد وصول المكالمة: " + e.javaClass.simpleName)
+            } finally {
+                pending.finish()
+            }
+        }.start()
     }
 
     private fun showCall(context: Context, intent: Intent, prefs: SharedPreferences) {
