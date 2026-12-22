@@ -9,7 +9,7 @@ sed -i 's/android:label="[^"]*"/android:label="ولك الووو"/' app/android/
 sed -i '/<manifest/a <uses-permission android:name="android.permission.INTERNET"/>' app/android/app/src/main/AndroidManifest.xml
 sed -i '/<manifest/a <uses-permission android:name="android.permission.RECORD_AUDIO"/>' app/android/app/src/main/AndroidManifest.xml
 sed -i '/<manifest/a <uses-permission android:name="android.permission.READ_CONTACTS"/>' app/android/app/src/main/AndroidManifest.xml
-for P in CAMERA MODIFY_AUDIO_SETTINGS USE_FULL_SCREEN_INTENT VIBRATE ACCESS_NETWORK_STATE BLUETOOTH BLUETOOTH_CONNECT CHANGE_NETWORK_STATE; do
+for P in CAMERA MODIFY_AUDIO_SETTINGS USE_FULL_SCREEN_INTENT VIBRATE REQUEST_IGNORE_BATTERY_OPTIMIZATIONS ACCESS_NETWORK_STATE BLUETOOTH BLUETOOTH_CONNECT CHANGE_NETWORK_STATE; do
   sed -i "/<manifest/a <uses-permission android:name=\"android.permission.$P\"/>" app/android/app/src/main/AndroidManifest.xml
 done
 sed -i 's/<application/<application android:allowBackup="false" android:fullBackupContent="false"/' app/android/app/src/main/AndroidManifest.xml
@@ -82,10 +82,17 @@ class MainActivity : FlutterActivity() {
         val decline = intent.getBooleanExtra("decline", false)
         val locked = getSystemService(android.app.KeyguardManager::class.java).isKeyguardLocked
         callExtras = mapOf("callId" to id, "accept" to intent.getBooleanExtra("accept", false),
-            "decline" to decline, "locked" to locked)
+            "decline" to decline, "locked" to locked,
+            "peer" to (intent.getStringExtra("peer") ?: ""),
+            "name" to (intent.getStringExtra("name") ?: ""),
+            "video" to intent.getBooleanExtra("video", false))
+        Diag.add(this, "تم فتح الشاشة بسبب مكالمة (قفل=" + locked + ", رفض=" + decline + ")")
         intent.removeExtra("callId")
         intent.removeExtra("accept")
         intent.removeExtra("decline")
+        intent.removeExtra("peer")
+        intent.removeExtra("name")
+        intent.removeExtra("video")
         if (decline) {
             getSystemService(NotificationManager::class.java).cancel(("call_" + id).hashCode())
             return
@@ -159,6 +166,56 @@ class MainActivity : FlutterActivity() {
                             val sms = Intent(Intent.ACTION_SENDTO, Uri.parse("smsto:" + Uri.encode(number)))
                             sms.putExtra("sms_body", call.argument<String>("body") ?: "")
                             startActivity(sms)
+                            result.success(null)
+                        }
+                        "hasPendingCall" -> result.success(callExtras != null)
+                        "diag" -> {
+                            Diag.add(this, call.argument<String>("text") ?: "")
+                            result.success(null)
+                        }
+                        "getDiag" -> result.success(Diag.read(this))
+                        "clearDiag" -> {
+                            Diag.clear(this)
+                            result.success(null)
+                        }
+                        "callReadiness" -> {
+                            val nm = getSystemService(NotificationManager::class.java)
+                            val pm = getSystemService(android.os.PowerManager::class.java)
+                            val m = HashMap<String, Any>()
+                            m["notifications"] = nm.areNotificationsEnabled()
+                            m["fullScreen"] = if (Build.VERSION.SDK_INT >= 34) nm.canUseFullScreenIntent() else true
+                            m["battery"] = pm.isIgnoringBatteryOptimizations(packageName)
+                            m["mic"] = checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) ==
+                                android.content.pm.PackageManager.PERMISSION_GRANTED
+                            m["camera"] = checkSelfPermission(android.Manifest.permission.CAMERA) ==
+                                android.content.pm.PackageManager.PERMISSION_GRANTED
+                            result.success(m)
+                        }
+                        "openSettings" -> {
+                            val kind = call.argument<String>("kind") ?: "app"
+                            val pkg = Uri.parse("package:" + packageName)
+                            try {
+                                when (kind) {
+                                    "notifications" -> startActivity(
+                                        Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                                            .putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, packageName))
+                                    "fullscreen" -> startActivity(
+                                        if (Build.VERSION.SDK_INT >= 34)
+                                            Intent(android.provider.Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT, pkg)
+                                        else Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS, pkg))
+                                    "battery" -> startActivity(
+                                        Intent(android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, pkg))
+                                    "permissions" -> requestPermissions(arrayOf(
+                                        android.Manifest.permission.RECORD_AUDIO,
+                                        android.Manifest.permission.CAMERA), 4413)
+                                    else -> startActivity(
+                                        Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS, pkg))
+                                }
+                            } catch (e: Exception) {
+                                try {
+                                    startActivity(Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS, pkg))
+                                } catch (e2: Exception) {}
+                            }
                             result.success(null)
                         }
                         "callEnded" -> {
@@ -483,11 +540,13 @@ class Notify : BroadcastReceiver() {
         val action = intent.getStringExtra("action")
 
         if (action == "call") {
+            Diag.add(context, "وصل إشعار مكالمة من السيرفر")
             showCall(context, intent, notificationPrefs)
             return
         }
         if (action == "call_cancel") {
             val id = intent.getStringExtra("callId") ?: return
+            Diag.add(context, "وصل إلغاء المكالمة")
             context.getSystemService(NotificationManager::class.java)
                 .cancel(("call_" + id).hashCode())
             return
@@ -657,9 +716,15 @@ class Notify : BroadcastReceiver() {
     private fun showCall(context: Context, intent: Intent, prefs: SharedPreferences) {
         val callId = intent.getStringExtra("callId") ?: return
         if (!callId.all { it.isLetterOrDigit() || it == '_' || it == '-' }) return
-        if (prefs.getBoolean("declined_call_$callId", false)) return
+        if (prefs.getBoolean("declined_call_$callId", false)) {
+            Diag.add(context, "تجاهل: المكالمة مرفوضة سابقاً")
+            return
+        }
         // The app is open: it shows the call screen by itself.
-        if (isOpen(context)) return
+        if (isOpen(context)) {
+            Diag.add(context, "تجاهل: التطبيق مفتوح وهو يعرض المكالمة")
+            return
+        }
         val manager = context.getSystemService(NotificationManager::class.java)
         val chosen = prefs.getString("call_tone_uri", "") ?: ""
         val channelId = if (chosen.isEmpty()) "walak_call2"
@@ -695,6 +760,9 @@ class Notify : BroadcastReceiver() {
             launch.putExtra("callId", callId)
             launch.putExtra("accept", accept)
             launch.putExtra("decline", decline)
+            launch.putExtra("peer", intent.getStringExtra("sender") ?: "")
+            launch.putExtra("name", intent.getStringExtra("title") ?: "")
+            launch.putExtra("video", intent.getStringExtra("video") == "1")
             return PendingIntent.getActivity(context, id + code, launch, flags)
         }
         val decline = open(false, 3, true)
@@ -717,6 +785,10 @@ class Notify : BroadcastReceiver() {
         val notification = builder.build()
         notification.flags = notification.flags or Notification.FLAG_INSISTENT
         manager.notify(id, notification)
+        val fsi = if (Build.VERSION.SDK_INT >= 34) manager.canUseFullScreenIntent() else true
+        val importance = if (Build.VERSION.SDK_INT >= 26) manager.getNotificationChannel(channelId)?.importance else -1
+        Diag.add(context, "ظهر إشعار المكالمة (الإشعارات=" + manager.areNotificationsEnabled() +
+            ", شاشة كاملة=" + fsi + ", أهمية القناة=" + importance + ")")
     }
 
     private fun isOpen(context: Context): Boolean {
@@ -739,6 +811,36 @@ class Notify : BroadcastReceiver() {
         canvas.drawBitmap(source, Rect(left, top, left + side, top + side),
             Rect(0, 0, size, size), paint)
         return result
+    }
+}
+
+// A short list of what happened to each call, shown inside the app for troubleshooting.
+object Diag {
+    fun add(context: Context, text: String) {
+        try {
+            val prefs = context.getSharedPreferences("walak_diag", Context.MODE_PRIVATE)
+            val old = try { JSONArray(prefs.getString("log", "[]")) } catch (e: Exception) { JSONArray() }
+            val line = java.text.SimpleDateFormat("MM-dd HH:mm:ss", java.util.Locale.US)
+                .format(java.util.Date()) + "  " + text
+            val out = JSONArray()
+            for (i in maxOf(0, old.length() - 59) until old.length()) out.put(old.get(i))
+            out.put(line)
+            prefs.edit().putString("log", out.toString()).apply()
+        } catch (e: Exception) {}
+    }
+
+    fun read(context: Context): List<String> {
+        val list = ArrayList<String>()
+        try {
+            val prefs = context.getSharedPreferences("walak_diag", Context.MODE_PRIVATE)
+            val arr = JSONArray(prefs.getString("log", "[]"))
+            for (i in arr.length() - 1 downTo 0) list.add(arr.getString(i))
+        } catch (e: Exception) {}
+        return list
+    }
+
+    fun clear(context: Context) {
+        context.getSharedPreferences("walak_diag", Context.MODE_PRIVATE).edit().clear().apply()
     }
 }
 KOTLIN
