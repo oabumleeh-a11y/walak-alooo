@@ -720,11 +720,11 @@ class Notify : BroadcastReceiver() {
             val sig = if (Build.VERSION.SDK_INT >= 28)
                 pm.getPackageInfo(context.packageName,
                     android.content.pm.PackageManager.GET_SIGNING_CERTIFICATES)
-                    .signingInfo.apkContentsSigners[0]
+                    .signingInfo?.apkContentsSigners?.get(0) ?: return null
             else
                 @Suppress("DEPRECATION")
                 pm.getPackageInfo(context.packageName,
-                    android.content.pm.PackageManager.GET_SIGNATURES).signatures[0]
+                    android.content.pm.PackageManager.GET_SIGNATURES).signatures?.get(0) ?: return null
             java.security.MessageDigest.getInstance("SHA-1").digest(sig.toByteArray())
                 .joinToString("") { "%02X".format(it) }
         } catch (e: Exception) { null }
