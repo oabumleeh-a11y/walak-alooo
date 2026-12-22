@@ -73,7 +73,31 @@ Future<void> main() async {
   await Firebase.initializeApp(options: firebaseOptions);
   FirebaseMessaging.onBackgroundMessage(onPush);
   await Media.load();
+  try {
+    // Opened by an incoming call: keep the home screen hidden until the call screen is up.
+    if (FirebaseAuth.instance.currentUser != null &&
+        await native.invokeMethod<bool>('hasPendingCall') == true) {
+      CallLaunch.pending.value = true;
+      Timer(const Duration(seconds: 6), () => CallLaunch.pending.value = false);
+    }
+  } catch (_) {}
   runApp(const WalakApp());
+}
+
+// Small notes about calls (kept on the phone, shown in the call setup page).
+class Diag {
+  static void add(String text) {
+    unawaited(native.invokeMethod<void>('diag', {'text': text}).catchError((Object _) {}));
+  }
+}
+
+class CallLaunch {
+  static final pending = ValueNotifier<bool>(false);
+
+  static void done() {
+    if (!pending.value) return;
+    Future.delayed(const Duration(milliseconds: 350), () => pending.value = false);
+  }
 }
 
 const bg = Color(0xFFF2F6FC);
@@ -154,8 +178,17 @@ class WalakApp extends StatelessWidget {
           ),
         ),
       ),
-      builder: (context, child) =>
+      builder: (context, child) => Stack(
+        fit: StackFit.expand,
+        children: [
           Directionality(textDirection: TextDirection.rtl, child: child!),
+          ValueListenableBuilder<bool>(
+            valueListenable: CallLaunch.pending,
+            builder: (_, hidden, __) =>
+                hidden ? const ColoredBox(color: Color(0xFF0B1B2E)) : const SizedBox.shrink(),
+          ),
+        ],
+      ),
       home: StreamBuilder<User?>(
         stream: FirebaseAuth.instance.authStateChanges(),
         builder: (context, snap) {
@@ -1227,6 +1260,10 @@ class _ProfilePageState extends State<ProfilePage> {
                               .then((_) {
                             if (mounted) setState(() {});
                           });
+                        }),
+                        editRow(Icons.verified_user_outlined, 'جاهزية المكالمات', 'فحص الإعدادات', () {
+                          Navigator.of(context)
+                              .push(MaterialPageRoute(builder: (_) => const CallSetupPage()));
                         }, last: true),
                       ],
                     ),
@@ -1969,6 +2006,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       if (!mounted || ringing.contains(d.id)) return;
     }
     ringing.add(d.id);
+    Diag.add('وصلت مكالمة والتطبيق مفتوح: عرض شاشة المكالمة');
     if (CallPage.active != null) {
       d.reference.update({'status': 'busy'}).catchError((Object _) {});
       return;
@@ -1985,8 +2023,29 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   Future<void> checkPendingCall() async {
     try {
       final x = await native.invokeMapMethod<String, dynamic>('pendingCall');
-      if (x == null) return;
-      final doc = await db.collection('calls').doc('${x['callId']}').get();
+      if (x == null) {
+        CallLaunch.done();
+        return;
+      }
+      Diag.add('فتح التطبيق بسبب مكالمة (قفل=${x['locked']}، رد=${x['accept']}، رفض=${x['decline']})');
+      final callId = '${x['callId']}';
+      final peer = '${x['peer'] ?? ''}';
+      if (x['decline'] != true && peer.isNotEmpty) {
+        // The push already told us who is calling: open the call screen at once.
+        if (x['locked'] == true) CallPage.closeAppAfter = true;
+        if (CallPage.active == null && ringing.add(callId) && mounted) {
+          unawaited(Navigator.of(context).push(callRoute(CallPage(
+            peer: peer,
+            peerName: '${x['name'] ?? ''}',
+            video: x['video'] == true,
+            callId: callId,
+            autoAccept: x['accept'] == true,
+          ))));
+        }
+        CallLaunch.done();
+        return;
+      }
+      final doc = await db.collection('calls').doc(callId).get();
       if (x['decline'] == true) {
         // "Decline" in the notification: tell the caller, then go back to the background.
         final data = doc.data();
@@ -2006,12 +2065,14 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           }
         }
         ringing.add(doc.id);
+        Diag.add('رُفضت المكالمة من الإشعار');
         await SystemNavigator.pop();
         return;
       }
       if (x['locked'] == true) CallPage.closeAppAfter = true;
       await incomingCall(doc, accept: x['accept'] == true);
     } catch (_) {}
+    CallLaunch.done();
   }
 
   // The app came back to the front while somebody is still calling.
@@ -2071,7 +2132,12 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         .listen((snap) {
       // In the background the notification rings; the call screen opens when the app returns.
       final state = WidgetsBinding.instance.lifecycleState;
-      if (state != null && state != AppLifecycleState.resumed) return;
+      if (state != null && state != AppLifecycleState.resumed) {
+        if (snap.docChanges.any((c) => c.type == DocumentChangeType.added)) {
+          Diag.add('وصلت مكالمة والتطبيق بالخلفية: الإشعار هو المسؤول عن الرنين');
+        }
+        return;
+      }
       for (final change in snap.docChanges) {
         if (change.type == DocumentChangeType.added) {
           final doc = change.doc;
@@ -2082,6 +2148,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       checkPendingCall();
       logMissedCalls(me);
+      Future.delayed(const Duration(seconds: 3), () {
+        if (mounted && !CallLaunch.pending.value && CallPage.active == null) offerCallSetup(context);
+      });
     });
     privacy = db.collection('users').doc(me).snapshots().listen((d) {
       final on = d.data()?['showActive'] != false;
@@ -11575,6 +11644,206 @@ class _CallTonePageState extends State<CallTonePage> {
   }
 }
 
+// Checks what the phone needs so calls can ring, and sends the person to the right setting.
+class CallSetupPage extends StatefulWidget {
+  const CallSetupPage({super.key});
+
+  @override
+  State<CallSetupPage> createState() => _CallSetupPageState();
+}
+
+class _CallSetupPageState extends State<CallSetupPage> with WidgetsBindingObserver {
+  Map<String, dynamic> ready = {};
+  List<String> log = [];
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    refresh();
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) refresh();
+  }
+
+  Future<void> refresh() async {
+    try {
+      final r = await native.invokeMapMethod<String, dynamic>('callReadiness');
+      final l = await native.invokeListMethod<String>('getDiag');
+      if (mounted) {
+        setState(() {
+          ready = r ?? {};
+          log = l ?? [];
+        });
+      }
+    } catch (_) {}
+  }
+
+  void open(String kind) {
+    unawaited(native.invokeMethod<void>('openSettings', {'kind': kind}).catchError((Object _) {}));
+  }
+
+  Widget item(String label, String help, bool? ok, String kind, {String button = 'إصلاح'}) {
+    final good = ok == true;
+    return Card(
+      elevation: 0,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(16),
+        side: BorderSide(color: good ? const Color(0xFFBFE6C8) : const Color(0xFFE3ECF5)),
+      ),
+      child: ListTile(
+        leading: Icon(
+          ok == null ? Icons.info_outline : (good ? Icons.check_circle : Icons.error_outline),
+          color: ok == null ? blue : (good ? const Color(0xFF2EBD59) : orange),
+        ),
+        title: Text(label, style: const TextStyle(fontWeight: FontWeight.w700, color: navy)),
+        subtitle: Text(help, style: const TextStyle(fontSize: 12.5)),
+        trailing: good
+            ? null
+            : TextButton(onPressed: () => open(kind), child: Text(button)),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final allGood = ready['notifications'] == true &&
+        ready['fullScreen'] == true &&
+        ready['mic'] == true &&
+        ready['battery'] == true;
+    return Scaffold(
+      appBar: AppBar(title: const Text('جاهزية المكالمات')),
+      body: ListView(
+        padding: const EdgeInsets.all(16),
+        children: [
+          Container(
+            padding: const EdgeInsets.all(14),
+            decoration: BoxDecoration(
+              color: allGood ? const Color(0xFFE8F7EC) : const Color(0xFFFFF4E5),
+              borderRadius: BorderRadius.circular(16),
+            ),
+            child: Row(
+              children: [
+                Icon(allGood ? Icons.verified : Icons.warning_amber_rounded,
+                    color: allGood ? const Color(0xFF2EBD59) : orange),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Text(
+                    allGood
+                        ? 'كل شيء جاهز، ستصلك المكالمات حتى والتطبيق مغلق'
+                        : 'بعض الإعدادات ناقصة وقد لا ترن المكالمات. اضغط إصلاح بجانب كل بند',
+                    style: const TextStyle(fontWeight: FontWeight.w600, color: navy),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 12),
+          item('الإشعارات', 'مطلوبة لتظهر المكالمة الواردة', ready['notifications'] as bool?, 'notifications'),
+          item('العرض على شاشة القفل', 'لتظهر شاشة المكالمة فوق القفل', ready['fullScreen'] as bool?, 'fullscreen'),
+          item('الميكروفون', 'مطلوب للتحدث في المكالمة', ready['mic'] as bool?, 'permissions'),
+          item('الكاميرا', 'مطلوبة لمكالمات الفيديو', ready['camera'] as bool?, 'permissions'),
+          item('عدم تقييد البطارية', 'يمنع النظام من إيقاف التطبيق في الخلفية', ready['battery'] as bool?, 'battery'),
+          item(
+              'إعدادات خاصة بجهازك',
+              'في بعض الأجهزة (شاومي، أوبو، فيفو...) فعّل: التشغيل التلقائي، والنوافذ المنبثقة في الخلفية، والعرض على شاشة القفل',
+              null,
+              'app',
+              button: 'فتح'),
+          const SizedBox(height: 18),
+          const Text('سجل التشخيص',
+              style: TextStyle(fontWeight: FontWeight.w800, fontSize: 16, color: navy)),
+          const SizedBox(height: 4),
+          const Text('إذا لم ترن مكالمة، افتح هذه الصفحة وأرسل لي هذا السجل',
+              style: TextStyle(color: grey, fontSize: 12.5)),
+          const SizedBox(height: 8),
+          Container(
+            padding: const EdgeInsets.all(10),
+            decoration: BoxDecoration(
+              color: const Color(0xFFF3F7FB),
+              borderRadius: BorderRadius.circular(12),
+            ),
+            child: SelectableText(
+              log.isEmpty ? 'لا يوجد شيء بعد' : log.join('\n'),
+              textDirection: TextDirection.rtl,
+              style: const TextStyle(fontSize: 11.5, height: 1.5),
+            ),
+          ),
+          Row(
+            children: [
+              TextButton.icon(
+                onPressed: log.isEmpty
+                    ? null
+                    : () async {
+                        await Clipboard.setData(ClipboardData(text: log.join('\n')));
+                        if (mounted) {
+                          ScaffoldMessenger.of(context)
+                              .showSnackBar(const SnackBar(content: Text('تم النسخ')));
+                        }
+                      },
+                icon: const Icon(Icons.copy, size: 18),
+                label: const Text('نسخ'),
+              ),
+              TextButton.icon(
+                onPressed: () async {
+                  await native.invokeMethod<void>('clearDiag');
+                  await refresh();
+                },
+                icon: const Icon(Icons.delete_outline, size: 18),
+                label: const Text('مسح'),
+              ),
+              TextButton.icon(
+                onPressed: refresh,
+                icon: const Icon(Icons.refresh, size: 18),
+                label: const Text('تحديث'),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+// Once, after the update: if something is missing, offer the setup page.
+Future<void> offerCallSetup(BuildContext context) async {
+  try {
+    final file = File('${(await getApplicationSupportDirectory()).path}/callsetup_seen.txt');
+    if (await file.exists()) return;
+    final r = await native.invokeMapMethod<String, dynamic>('callReadiness');
+    await file.writeAsString('1');
+    if (r == null) return;
+    final missing = r['notifications'] != true ||
+        r['fullScreen'] != true ||
+        r['mic'] != true ||
+        r['battery'] != true;
+    if (!missing || !context.mounted) return;
+    final go = await showDialog<bool>(
+      context: context,
+      builder: (_) => AlertDialog(
+        title: const Text('تجهيز المكالمات'),
+        content: const Text(
+            'لتصلك المكالمات حتى والتطبيق مغلق أو الشاشة مقفلة، نحتاج ضبط بعض الإعدادات. هل تريد فحصها الآن؟'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('لاحقاً')),
+          FilledButton(onPressed: () => Navigator.pop(context, true), child: const Text('فحص الآن')),
+        ],
+      ),
+    );
+    if (go == true && context.mounted) {
+      await Navigator.of(context).push(MaterialPageRoute(builder: (_) => const CallSetupPage()));
+    }
+  } catch (_) {}
+}
+
 class CallPage extends StatefulWidget {
   const CallPage({
     super.key,
@@ -11841,7 +12110,9 @@ class _CallPageState extends State<CallPage> {
     flushWaiting();
     listenDoc();
     listenCandidates();
-    unawaited(server('notify', {'to': widget.peer, 'messageId': 'call_${ref.id}'}));
+    unawaited(server('notify', {'to': widget.peer, 'messageId': 'call_${ref.id}'}).then((r) {
+      Diag.add('إرسال إشعار المكالمة للطرف الآخر: ${r['error'] ?? 'تم'}${r['status'] != null ? ' (${r['status']})' : ''}');
+    }));
     if (!mounted) return;
     setState(() => phase = 'calling');
     startRing();
