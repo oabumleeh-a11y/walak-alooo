@@ -11561,6 +11561,13 @@ class _CallTonePageState extends State<CallTonePage> {
               padding: const EdgeInsets.only(top: 14),
               child: Text(note, style: const TextStyle(color: grey)),
             ),
+          const SizedBox(height: 18),
+          OutlinedButton.icon(
+            onPressed: () => unawaited(
+                native.invokeMethod<void>('openCallPermissions').catchError((Object _) {})),
+            icon: const Icon(Icons.lock_open),
+            label: const Text('السماح بظهور المكالمة على شاشة القفل'),
+          ),
         ],
       ),
     );
@@ -11602,6 +11609,7 @@ class _CallPageState extends State<CallPage> {
   bool speaker = false;
   bool cameraOn = true;
   bool ended = false;
+  bool closing = false;
   bool docReady = false;
   bool remoteSet = false;
   bool remoteVideo = false;
@@ -11963,6 +11971,9 @@ class _CallPageState extends State<CallPage> {
       'at': FieldValue.serverTimestamp(),
     }).catchError((Object _) {}));
     await Future<void>.delayed(const Duration(milliseconds: 450));
+    // Fade the screen out first, so nothing slides when it closes.
+    if (mounted) setState(() => closing = true);
+    await Future<void>.delayed(const Duration(milliseconds: 200));
     if (mounted) Navigator.of(context).maybePop();
   }
 
@@ -12007,7 +12018,10 @@ class _CallPageState extends State<CallPage> {
       onPopInvokedWithResult: (didPop, _) {
         if (!didPop) unawaited(hangup('ended'));
       },
-      child: Theme(
+      child: AnimatedOpacity(
+        opacity: closing ? 0 : 1,
+        duration: const Duration(milliseconds: 180),
+        child: Theme(
         data: ThemeData.dark(),
         child: Scaffold(
           backgroundColor: const Color(0xFF0B1B2E),
@@ -12098,6 +12112,7 @@ class _CallPageState extends State<CallPage> {
             ],
           ),
         ),
+      ),
       ),
     );
   }
