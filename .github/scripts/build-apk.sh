@@ -548,6 +548,8 @@ class Notify : BroadcastReceiver() {
         if (action == "call_cancel") {
             val id = intent.getStringExtra("callId") ?: return
             Diag.add(context, "وصل إلغاء المكالمة")
+            // Remembered, so a call push that arrives after its cancellation is never shown.
+            notificationPrefs.edit().putLong("cancelled_call_$id", System.currentTimeMillis()).apply()
             context.getSystemService(NotificationManager::class.java)
                 .cancel(("call_" + id).hashCode())
             return
@@ -714,45 +716,17 @@ class Notify : BroadcastReceiver() {
             .notify(sender.hashCode(), builder.build())
     }
 
-    private fun certSha1(context: Context): String? {
-        return try {
-            val pm = context.packageManager
-            val sig = if (Build.VERSION.SDK_INT >= 28)
-                pm.getPackageInfo(context.packageName,
-                    android.content.pm.PackageManager.GET_SIGNING_CERTIFICATES)
-                    .signingInfo?.apkContentsSigners?.get(0) ?: return null
-            else
-                @Suppress("DEPRECATION")
-                pm.getPackageInfo(context.packageName,
-                    android.content.pm.PackageManager.GET_SIGNATURES).signatures?.get(0) ?: return null
-            java.security.MessageDigest.getInstance("SHA-1").digest(sig.toByteArray())
-                .joinToString("") { "%02X".format(it) }
-        } catch (e: Exception) { null }
-    }
-
     // Tells the caller "the call reached this phone", even when the app is closed.
+    // [ackKey] is a secret that only this phone got in the push.
     private fun ackCall(context: Context, intent: Intent) {
-        val ackId = intent.getStringExtra("ackId") ?: return
-        if (ackId.isBlank() || !ackId.all { it.isLetterOrDigit() || it == '_' }) return
+        val callId = intent.getStringExtra("callId") ?: return
+        val ackKey = intent.getStringExtra("ackKey") ?: return
+        if (ackKey.isBlank()) return
         val pending = goAsync()
         Thread {
             try {
-                val pkg = context.packageName
-                val key = context.getString(context.resources.getIdentifier("google_api_key", "string", pkg))
-                val project = context.getString(context.resources.getIdentifier("project_id", "string", pkg))
-                val url = java.net.URL("https://firestore.googleapis.com/v1/projects/" + project +
-                    "/databases/(default)/documents/callacks?documentId=" + ackId + "&key=" + key)
-                val conn = url.openConnection() as java.net.HttpURLConnection
-                conn.requestMethod = "POST"
-                conn.connectTimeout = 6000
-                conn.readTimeout = 6000
-                conn.doOutput = true
-                conn.setRequestProperty("Content-Type", "application/json")
-                conn.setRequestProperty("X-Android-Package", pkg)
-                certSha1(context)?.let { conn.setRequestProperty("X-Android-Cert", it) }
-                val body = "{\"fields\":{\"at\":{\"integerValue\":\"" + System.currentTimeMillis() + "\"}}}"
-                conn.outputStream.use { it.write(body.toByteArray()) }
-                Diag.add(context, "تأكيد وصول المكالمة للمتصل: " + conn.responseCode)
+                val code = Rest.create(context, "callacks", callId, ackKey)
+                Diag.add(context, "تأكيد وصول المكالمة للمتصل: " + code)
             } catch (e: Exception) {
                 Diag.add(context, "تعذر تأكيد وصول المكالمة: " + e.javaClass.simpleName)
             } finally {
@@ -766,6 +740,10 @@ class Notify : BroadcastReceiver() {
         if (!callId.all { it.isLetterOrDigit() || it == '_' || it == '-' }) return
         if (prefs.getBoolean("declined_call_$callId", false)) {
             Diag.add(context, "تجاهل: المكالمة مرفوضة سابقاً")
+            return
+        }
+        if (prefs.getLong("cancelled_call_$callId", 0L) > 0L) {
+            Diag.add(context, "تجاهل: المكالمة أُلغيت قبل وصول إشعارها")
             return
         }
         // The app is open: it shows the call screen by itself.
@@ -813,7 +791,10 @@ class Notify : BroadcastReceiver() {
             launch.putExtra("video", intent.getStringExtra("video") == "1")
             return PendingIntent.getActivity(context, id + code, launch, flags)
         }
-        val decline = open(false, 3, true)
+        val declineIntent = Intent(context, CallAction::class.java)
+        declineIntent.putExtra("callId", callId)
+        declineIntent.putExtra("ackKey", intent.getStringExtra("ackKey") ?: "")
+        val decline = PendingIntent.getBroadcast(context, id + 3, declineIntent, flags)
 
         val builder = if (Build.VERSION.SDK_INT >= 26)
             Notification.Builder(context, channelId) else Notification.Builder(context)
@@ -891,6 +872,47 @@ object Diag {
         context.getSharedPreferences("walak_diag", Context.MODE_PRIVATE).edit().clear().apply()
     }
 }
+
+// Writes one small note to the database without the user being signed in here:
+// the database rules accept it only when [secret] matches the one the server made for this call.
+object Rest {
+    private fun certSha1(context: Context): String? {
+        return try {
+            val pm = context.packageManager
+            val sig = if (Build.VERSION.SDK_INT >= 28)
+                pm.getPackageInfo(context.packageName,
+                    android.content.pm.PackageManager.GET_SIGNING_CERTIFICATES)
+                    .signingInfo?.apkContentsSigners?.get(0) ?: return null
+            else
+                @Suppress("DEPRECATION")
+                pm.getPackageInfo(context.packageName,
+                    android.content.pm.PackageManager.GET_SIGNATURES).signatures?.get(0) ?: return null
+            java.security.MessageDigest.getInstance("SHA-1").digest(sig.toByteArray())
+                .joinToString("") { "%02X".format(it) }
+        } catch (e: Exception) { null }
+    }
+
+    fun create(context: Context, collection: String, docId: String, secret: String): Int {
+        if (!docId.all { it.isLetterOrDigit() || it == '_' || it == '-' }) return -1
+        val pkg = context.packageName
+        val apiKey = context.getString(context.resources.getIdentifier("google_api_key", "string", pkg))
+        val project = context.getString(context.resources.getIdentifier("project_id", "string", pkg))
+        val url = java.net.URL("https://firestore.googleapis.com/v1/projects/" + project +
+            "/databases/(default)/documents/" + collection + "?documentId=" + docId + "&key=" + apiKey)
+        val conn = url.openConnection() as java.net.HttpURLConnection
+        conn.requestMethod = "POST"
+        conn.connectTimeout = 6000
+        conn.readTimeout = 6000
+        conn.doOutput = true
+        conn.setRequestProperty("Content-Type", "application/json")
+        conn.setRequestProperty("X-Android-Package", pkg)
+        certSha1(context)?.let { conn.setRequestProperty("X-Android-Cert", it) }
+        val body = "{\"fields\":{\"at\":{\"integerValue\":\"" + System.currentTimeMillis() +
+            "\"},\"key\":{\"stringValue\":\"" + secret + "\"}}}"
+        conn.outputStream.use { it.write(body.toByteArray()) }
+        return conn.responseCode
+    }
+}
 KOTLIN
 cat > app/android/app/src/main/kotlin/com/walakalooo/walak_alooo/CallAction.kt <<'KOTLIN'
 package com.walakalooo.walak_alooo
@@ -903,10 +925,24 @@ import android.content.Intent
 class CallAction : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         val id = intent.getStringExtra("callId") ?: return
+        val key = intent.getStringExtra("ackKey") ?: ""
         context.getSharedPreferences("walak_notifications", Context.MODE_PRIVATE)
             .edit().putBoolean("declined_call_$id", true).apply()
         context.getSystemService(NotificationManager::class.java)
             .cancel(("call_" + id).hashCode())
+        Diag.add(context, "ضغط رفض من الإشعار")
+        if (key.isBlank()) return
+        // Tell the caller at once, even though the app is closed.
+        val pending = goAsync()
+        Thread {
+            try {
+                Diag.add(context, "إرسال الرفض للمتصل: " + Rest.create(context, "calldeclines", id, key))
+            } catch (e: Exception) {
+                Diag.add(context, "تعذر إرسال الرفض: " + e.javaClass.simpleName)
+            } finally {
+                pending.finish()
+            }
+        }.start()
     }
 }
 KOTLIN
