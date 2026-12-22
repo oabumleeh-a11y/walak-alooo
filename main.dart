@@ -2099,7 +2099,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       final snap = await db
           .collection('calls')
           .where('to', isEqualTo: me)
-          .where('status', whereIn: ['missed', 'cancelled'])
+          .where('status', whereIn: ['missed', 'cancelled', 'declined'])
           .limit(20)
           .get();
       for (final d in snap.docs) {
@@ -2111,7 +2111,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           'name': '${m['fromName'] ?? ''}',
           'video': m['video'] == true,
           'dir': 'in',
-          'result': 'missed',
+          'result': m['status'] == 'declined' ? 'declined' : 'missed',
           'secs': 0,
           'at': m['createdAt'] ?? FieldValue.serverTimestamp(),
         });
@@ -2129,7 +2129,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     missedSub = db
         .collection('calls')
         .where('to', isEqualTo: me)
-        .where('status', whereIn: ['missed', 'cancelled'])
+        .where('status', whereIn: ['missed', 'cancelled', 'declined'])
         .limit(20)
         .snapshots()
         .listen((snap) {
@@ -11833,10 +11833,10 @@ class _CallSetupPageState extends State<CallSetupPage> with WidgetsBindingObserv
 
   @override
   Widget build(BuildContext context) {
+    // Needed: notifications, lock screen, microphone. Camera (video only) and battery are optional.
     final allGood = ready['notifications'] == true &&
         ready['fullScreen'] == true &&
-        ready['mic'] == true &&
-        ready['battery'] == true;
+        ready['mic'] == true;
     return Scaffold(
       appBar: AppBar(title: const Text('جاهزية المكالمات')),
       body: ListView(
@@ -11856,8 +11856,8 @@ class _CallSetupPageState extends State<CallSetupPage> with WidgetsBindingObserv
                 Expanded(
                   child: Text(
                     allGood
-                        ? 'كل شيء جاهز، ستصلك المكالمات حتى والتطبيق مغلق'
-                        : 'بعض الإعدادات ناقصة وقد لا ترن المكالمات. اضغط إصلاح بجانب كل بند',
+                        ? 'الأساسيات جاهزة، ستصلك المكالمات حتى والتطبيق مغلق'
+                        : 'بعض الإعدادات الضرورية ناقصة وقد لا ترن المكالمات. اضغط إصلاح بجانب كل بند',
                     style: const TextStyle(fontWeight: FontWeight.w600, color: navy),
                   ),
                 ),
@@ -11865,11 +11865,19 @@ class _CallSetupPageState extends State<CallSetupPage> with WidgetsBindingObserv
             ),
           ),
           const SizedBox(height: 12),
-          item('الإشعارات', 'مطلوبة لتظهر المكالمة الواردة', ready['notifications'] as bool?, 'notifications'),
-          item('العرض على شاشة القفل', 'لتظهر شاشة المكالمة فوق القفل', ready['fullScreen'] as bool?, 'fullscreen'),
-          item('الميكروفون', 'مطلوب للتحدث في المكالمة', ready['mic'] as bool?, 'permissions'),
-          item('الكاميرا', 'مطلوبة لمكالمات الفيديو', ready['camera'] as bool?, 'permissions'),
-          item('عدم تقييد البطارية', 'يمنع النظام من إيقاف التطبيق في الخلفية', ready['battery'] as bool?, 'battery'),
+          const Padding(
+            padding: EdgeInsets.only(bottom: 6),
+            child: Text('ضروري', style: TextStyle(fontWeight: FontWeight.w800, color: navy)),
+          ),
+          item('الإشعارات', 'ضروري: لتظهر المكالمة الواردة', ready['notifications'] as bool?, 'notifications'),
+          item('العرض على شاشة القفل', 'ضروري: لتظهر شاشة المكالمة فوق القفل', ready['fullScreen'] as bool?, 'fullscreen'),
+          item('الميكروفون', 'ضروري: للتحدث في أي مكالمة', ready['mic'] as bool?, 'permissions'),
+          const Padding(
+            padding: EdgeInsets.only(top: 8, bottom: 6),
+            child: Text('اختياري', style: TextStyle(fontWeight: FontWeight.w800, color: navy)),
+          ),
+          item('الكاميرا', 'اختياري: لمكالمات الفيديو فقط', ready['camera'] as bool?, 'permissions'),
+          item('عدم تقييد البطارية', 'اختياري: يحسّن وصول المكالمات على بعض الأجهزة', ready['battery'] as bool?, 'battery'),
           item(
               'إعدادات خاصة بجهازك',
               'في بعض الأجهزة (شاومي، أوبو، فيفو...) فعّل: التشغيل التلقائي، والنوافذ المنبثقة في الخلفية، والعرض على شاشة القفل',
@@ -11939,10 +11947,7 @@ Future<void> offerCallSetup(BuildContext context) async {
     final r = await native.invokeMapMethod<String, dynamic>('callReadiness');
     await file.writeAsString('1');
     if (r == null) return;
-    final missing = r['notifications'] != true ||
-        r['fullScreen'] != true ||
-        r['mic'] != true ||
-        r['battery'] != true;
+    final missing = r['notifications'] != true || r['fullScreen'] != true || r['mic'] != true;
     if (!missing || !context.mounted) return;
     final go = await showDialog<bool>(
       context: context,
@@ -12001,9 +12006,10 @@ class _CallPageState extends State<CallPage> {
   bool ended = false;
   bool closing = false;
   bool reached = false; // the other phone confirmed that the call reached it
-  String ackKey = '';
   bool ackSent = false;
+  bool answerWritten = false;
   StreamSubscription<DocumentSnapshot<Map<String, dynamic>>>? ackSub;
+  StreamSubscription<DocumentSnapshot<Map<String, dynamic>>>? declineSub;
   bool docReady = false;
   bool remoteSet = false;
   bool remoteVideo = false;
@@ -12048,6 +12054,7 @@ class _CallPageState extends State<CallPage> {
     timeout?.cancel();
     docSub?.cancel();
     ackSub?.cancel();
+    declineSub?.cancel();
     candSub?.cancel();
     for (final t in local?.getTracks() ?? <MediaStreamTrack>[]) {
       t.stop();
@@ -12180,12 +12187,12 @@ class _CallPageState extends State<CallPage> {
       final d = snap.data();
       if (d == null || ended) return;
       final status = '${d['status']}';
-      if (incoming && !ackSent && '${d['ackKey'] ?? ''}'.isNotEmpty) {
+      if (incoming && !ackSent) {
         ackSent = true;
         // Usually the phone's notification service has already done this; it does no harm twice.
         unawaited(db
             .collection('callacks')
-            .doc('${ref.id}_${d['ackKey']}')
+            .doc(ref.id)
             .set({'at': DateTime.now().millisecondsSinceEpoch})
             .catchError((Object _) {}));
       }
@@ -12208,9 +12215,8 @@ class _CallPageState extends State<CallPage> {
   Future<void> startOutgoing() async {
     unawaited(Sfx.play('dial', loop: true));
     // The other phone writes this note when the call reaches it (even with the app closed).
-    final rnd = math.Random.secure();
-    ackKey = List.generate(20, (_) => rnd.nextInt(16).toRadixString(16)).join();
-    ackSub = db.collection('callacks').doc('${ref.id}_$ackKey').snapshots().listen((snap) {
+    // Its secret comes only through the push to that phone, so the caller cannot forge it.
+    ackSub = db.collection('callacks').doc(ref.id).snapshots().listen((snap) {
       if (!snap.exists || reached || ended) return;
       reached = true;
       Diag.add('الطرف الآخر أكّد وصول المكالمة');
@@ -12218,6 +12224,15 @@ class _CallPageState extends State<CallPage> {
         unawaited(Sfx.play('ringback', loop: true));
         if (mounted) setState(() {});
       }
+    }, onError: (_) {});
+    // "Decline" pressed in the notification of a closed app: stop at once.
+    declineSub = db.collection('calldeclines').doc(ref.id).snapshots().listen((snap) {
+      if (!snap.exists || ended) return;
+      Diag.add('الطرف الآخر رفض المكالمة من الإشعار');
+      unawaited(ref
+          .update({'status': 'declined', 'endedAt': FieldValue.serverTimestamp()})
+          .catchError((Object _) {}));
+      unawaited(finish('declined'));
     }, onError: (_) {});
     if (!await getMedia()) {
       await finish('failed');
@@ -12241,7 +12256,6 @@ class _CallPageState extends State<CallPage> {
         'toName': widget.peerName,
         'video': videoCall,
         'status': 'ringing',
-        'ackKey': ackKey,
         'offer': {'sdp': offer.sdp, 'type': offer.type},
         'createdAt': FieldValue.serverTimestamp(),
         'ts': DateTime.now().millisecondsSinceEpoch,
@@ -12295,9 +12309,18 @@ class _CallPageState extends State<CallPage> {
         'status': 'accepted',
         'answeredAt': FieldValue.serverTimestamp(),
       });
+      answerWritten = true;
       flushWaiting();
     } catch (error) {
       debugPrint('Could not answer the call: $error');
+      // The caller may have cancelled at the same moment: then the call is simply over.
+      try {
+        final now = (await ref.get()).data()?['status'];
+        if (now != null && now != 'ringing' && now != 'accepted') {
+          await finish('$now');
+          return;
+        }
+      } catch (_) {}
       note = 'تعذر الرد على المكالمة';
       await hangup('ended');
     }
@@ -12319,20 +12342,33 @@ class _CallPageState extends State<CallPage> {
   }
 
   // Our side ends the call: the other phone hears about it through the call document.
+  // Writes the final state. The rules let each state change happen only once and only from
+  // the right side; if the call moved on meanwhile (answered at the same instant), end it.
+  Future<String> sendEnd(String real) async {
+    try {
+      await ref.update({'status': real, 'endedAt': FieldValue.serverTimestamp()});
+      return real;
+    } catch (_) {
+      try {
+        await ref.update({'status': 'ended', 'endedAt': FieldValue.serverTimestamp()});
+        return 'ended';
+      } catch (_) {}
+    }
+    return '';
+  }
+
   Future<void> hangup(String status) async {
     if (ended) return;
-    final real = status == 'ended' && phase == 'ringing'
+    final real = status == 'ended' && (phase == 'ringing' || (incoming && !answerWritten))
         ? 'declined'
         : status == 'ended' && phase == 'calling'
             ? 'cancelled'
             : status;
     // The screen reacts at once; the network work goes on in the background.
     final wasCalling = !incoming && phase == 'calling';
-    unawaited(ref
-        .update({'status': real, 'endedAt': FieldValue.serverTimestamp()})
-        .then((_) {
+    unawaited(sendEnd(real).then((done) {
       // The other person did not get to answer: leave a "missed call" notification for them.
-      if (!incoming && (real == 'missed' || real == 'cancelled')) {
+      if (!incoming && (done == 'missed' || done == 'cancelled')) {
         unawaited(server('notify', {'to': widget.peer, 'messageId': 'missed_${ref.id}'}));
       }
     }).catchError((Object _) {}));
@@ -12401,9 +12437,10 @@ class _CallPageState extends State<CallPage> {
     if (mounted) setState(() => closing = true);
     await Future<void>.delayed(const Duration(milliseconds: 200));
     if (mounted) Navigator.of(context).maybePop();
+    // Every call: the screen goes back to normal (not shown over the lock any more).
+    unawaited(native.invokeMethod<void>('callEnded').catchError((Object _) {}));
     if (CallPage.closeAppAfter) {
       CallPage.closeAppAfter = false;
-      unawaited(native.invokeMethod<void>('callEnded').catchError((Object _) {}));
       await Future<void>.delayed(const Duration(milliseconds: 120));
       await SystemNavigator.pop();
     }
