@@ -80,8 +80,9 @@ class MainActivity : FlutterActivity() {
     private fun takeCallExtras(intent: Intent?) {
         val id = intent?.getStringExtra("callId") ?: return
         val decline = intent.getBooleanExtra("decline", false)
+        val locked = getSystemService(android.app.KeyguardManager::class.java).isKeyguardLocked
         callExtras = mapOf("callId" to id, "accept" to intent.getBooleanExtra("accept", false),
-            "decline" to decline)
+            "decline" to decline, "locked" to locked)
         intent.removeExtra("callId")
         intent.removeExtra("accept")
         intent.removeExtra("decline")
@@ -158,6 +159,13 @@ class MainActivity : FlutterActivity() {
                             val sms = Intent(Intent.ACTION_SENDTO, Uri.parse("smsto:" + Uri.encode(number)))
                             sms.putExtra("sms_body", call.argument<String>("body") ?: "")
                             startActivity(sms)
+                            result.success(null)
+                        }
+                        "callEnded" -> {
+                            if (Build.VERSION.SDK_INT >= 27) {
+                                setShowWhenLocked(false)
+                                setTurnScreenOn(false)
+                            }
                             result.success(null)
                         }
                         "openCallPermissions" -> {
