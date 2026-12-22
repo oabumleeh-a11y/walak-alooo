@@ -2009,6 +2009,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         await SystemNavigator.pop();
         return;
       }
+      if (x['locked'] == true) CallPage.closeAppAfter = true;
       await incomingCall(doc, accept: x['accept'] == true);
     } catch (_) {}
   }
@@ -11590,6 +11591,8 @@ class CallPage extends StatefulWidget {
   final bool autoAccept;
 
   static String? active;
+  // The app was opened by the call (screen locked or app closed): leave it when the call ends.
+  static bool closeAppAfter = false;
 
   @override
   State<CallPage> createState() => _CallPageState();
@@ -11975,6 +11978,12 @@ class _CallPageState extends State<CallPage> {
     if (mounted) setState(() => closing = true);
     await Future<void>.delayed(const Duration(milliseconds: 200));
     if (mounted) Navigator.of(context).maybePop();
+    if (CallPage.closeAppAfter) {
+      CallPage.closeAppAfter = false;
+      unawaited(native.invokeMethod<void>('callEnded').catchError((Object _) {}));
+      await Future<void>.delayed(const Duration(milliseconds: 120));
+      await SystemNavigator.pop();
+    }
   }
 
   Widget round(IconData icon, VoidCallback? onTap,
@@ -12041,7 +12050,9 @@ class _CallPageState extends State<CallPage> {
                       ),
               ),
               SafeArea(
-                child: Column(
+                child: SizedBox(
+                  width: double.infinity,
+                  child: Column(
                   children: [
                     SizedBox(height: showRemote ? 18 : 70),
                     if (!showRemote) Avatar(contact, radius: 70),
@@ -12094,6 +12105,7 @@ class _CallPageState extends State<CallPage> {
                       ),
                     const SizedBox(height: 46),
                   ],
+                ),
                 ),
               ),
               if (videoCall && local != null && cameraOn && phase != 'ringing' && phase != 'over')
