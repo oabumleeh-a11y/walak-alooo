@@ -1988,6 +1988,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   final mutedGroups = <String>{};
   bool groupFirst = true;
   StreamSubscription<QuerySnapshot<Map<String, dynamic>>>? callSub;
+  StreamSubscription<QuerySnapshot<Map<String, dynamic>>>? missedSub;
   final ringing = <String>{};
 
   // Somebody is calling: open the call screen (also used when the app is started
@@ -2124,6 +2125,18 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     final me = FirebaseAuth.instance.currentUser!.uid;
     WidgetsBinding.instance.addObserver(this);
     unawaited(CallTone.load());
+    // A call that ended while this phone was offline still lands in the call list.
+    missedSub = db
+        .collection('calls')
+        .where('to', isEqualTo: me)
+        .where('status', whereIn: ['missed', 'cancelled'])
+        .limit(20)
+        .snapshots()
+        .listen((snap) {
+      if (snap.docChanges.any((c) => c.type == DocumentChangeType.added)) {
+        unawaited(logMissedCalls(me));
+      }
+    }, onError: (_) {});
     callSub = db
         .collection('calls')
         .where('to', isEqualTo: me)
@@ -2278,6 +2291,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     groupAlerts.cancel();
     muteList.cancel();
     callSub?.cancel();
+    missedSub?.cancel();
     privacy.cancel();
     heart?.cancel();
     WidgetsBinding.instance.removeObserver(this);
@@ -11882,6 +11896,10 @@ class _CallPageState extends State<CallPage> {
   bool cameraOn = true;
   bool ended = false;
   bool closing = false;
+  bool reached = false; // the other phone confirmed that the call reached it
+  String ackKey = '';
+  bool ackSent = false;
+  StreamSubscription<DocumentSnapshot<Map<String, dynamic>>>? ackSub;
   bool docReady = false;
   bool remoteSet = false;
   bool remoteVideo = false;
@@ -11925,6 +11943,7 @@ class _CallPageState extends State<CallPage> {
     ringTimer?.cancel();
     timeout?.cancel();
     docSub?.cancel();
+    ackSub?.cancel();
     candSub?.cancel();
     for (final t in local?.getTracks() ?? <MediaStreamTrack>[]) {
       t.stop();
@@ -11942,7 +11961,7 @@ class _CallPageState extends State<CallPage> {
     ringTimer?.cancel();
     // The person being called hears the ringtone; the caller hears the usual "ringing" beeps.
     // One looping play, so the tone is never cut in the middle.
-    unawaited(incoming ? CallTone.play() : Sfx.play('ringback', loop: true));
+    unawaited(incoming ? CallTone.play() : Sfx.play(reached ? 'ringback' : 'dial', loop: true));
     if (incoming) {
       HapticFeedback.vibrate();
       ringTimer = Timer.periodic(const Duration(milliseconds: 2500), (_) => HapticFeedback.vibrate());
@@ -12057,6 +12076,15 @@ class _CallPageState extends State<CallPage> {
       final d = snap.data();
       if (d == null || ended) return;
       final status = '${d['status']}';
+      if (incoming && !ackSent && '${d['ackKey'] ?? ''}'.isNotEmpty) {
+        ackSent = true;
+        // Usually the phone's notification service has already done this; it does no harm twice.
+        unawaited(db
+            .collection('callacks')
+            .doc('${ref.id}_${d['ackKey']}')
+            .set({'at': DateTime.now().millisecondsSinceEpoch})
+            .catchError((Object _) {}));
+      }
       if (!incoming && d['answer'] != null && !remoteSet && pc != null) {
         final a = Map<String, dynamic>.from(d['answer'] as Map);
         await pc!.setRemoteDescription(RTCSessionDescription('${a['sdp']}', '${a['type']}'));
@@ -12074,7 +12102,19 @@ class _CallPageState extends State<CallPage> {
   }
 
   Future<void> startOutgoing() async {
-    unawaited(Sfx.play('dial'));
+    unawaited(Sfx.play('dial', loop: true));
+    // The other phone writes this note when the call reaches it (even with the app closed).
+    final rnd = math.Random.secure();
+    ackKey = List.generate(20, (_) => rnd.nextInt(16).toRadixString(16)).join();
+    ackSub = db.collection('callacks').doc('${ref.id}_$ackKey').snapshots().listen((snap) {
+      if (!snap.exists || reached || ended) return;
+      reached = true;
+      Diag.add('الطرف الآخر أكّد وصول المكالمة');
+      if (phase == 'calling') {
+        unawaited(Sfx.play('ringback', loop: true));
+        if (mounted) setState(() {});
+      }
+    }, onError: (_) {});
     if (!await getMedia()) {
       await finish('failed');
       return;
@@ -12097,6 +12137,7 @@ class _CallPageState extends State<CallPage> {
         'toName': widget.peerName,
         'video': videoCall,
         'status': 'ringing',
+        'ackKey': ackKey,
         'offer': {'sdp': offer.sdp, 'type': offer.type},
         'createdAt': FieldValue.serverTimestamp(),
         'ts': DateTime.now().millisecondsSinceEpoch,
@@ -12112,6 +12153,7 @@ class _CallPageState extends State<CallPage> {
     listenCandidates();
     unawaited(server('notify', {'to': widget.peer, 'messageId': 'call_${ref.id}'}).then((r) {
       Diag.add('إرسال إشعار المكالمة للطرف الآخر: ${r['error'] ?? 'تم'}${r['status'] != null ? ' (${r['status']})' : ''}');
+      // "Connecting" goes on until the other phone confirms that the call reached it.
     }));
     if (!mounted) return;
     setState(() => phase = 'calling');
@@ -12184,7 +12226,12 @@ class _CallPageState extends State<CallPage> {
     final wasCalling = !incoming && phase == 'calling';
     unawaited(ref
         .update({'status': real, 'endedAt': FieldValue.serverTimestamp()})
-        .catchError((Object _) {}));
+        .then((_) {
+      // The other person did not get to answer: leave a "missed call" notification for them.
+      if (!incoming && (real == 'missed' || real == 'cancelled')) {
+        unawaited(server('notify', {'to': widget.peer, 'messageId': 'missed_${ref.id}'}));
+      }
+    }).catchError((Object _) {}));
     if (wasCalling) {
       unawaited(server('cancelNotification', {'to': widget.peer, 'messageId': 'call_${ref.id}'}));
     }
@@ -12275,7 +12322,7 @@ class _CallPageState extends State<CallPage> {
       case 'starting':
         return 'جارٍ الاتصال...';
       case 'calling':
-        return 'يرن...';
+        return reached ? 'يرن...' : 'جارٍ الاتصال...';
       case 'ringing':
         return videoCall ? 'مكالمة فيديو واردة' : 'مكالمة صوتية واردة';
       case 'connecting':
