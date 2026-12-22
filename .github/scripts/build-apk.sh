@@ -95,6 +95,21 @@ class MainActivity : FlutterActivity() {
         }
     }
 
+    private fun markVisible(on: Boolean) {
+        getSharedPreferences("walak_notifications", MODE_PRIVATE).edit()
+            .putBoolean("app_visible", on).apply()
+    }
+
+    override fun onStart() {
+        super.onStart()
+        markVisible(true)
+    }
+
+    override fun onStop() {
+        markVisible(false)
+        super.onStop()
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
@@ -143,6 +158,21 @@ class MainActivity : FlutterActivity() {
                             val sms = Intent(Intent.ACTION_SENDTO, Uri.parse("smsto:" + Uri.encode(number)))
                             sms.putExtra("sms_body", call.argument<String>("body") ?: "")
                             startActivity(sms)
+                            result.success(null)
+                        }
+                        "openCallPermissions" -> {
+                            try {
+                                val uri = Uri.parse("package:" + packageName)
+                                val intent = if (Build.VERSION.SDK_INT >= 34)
+                                    Intent(android.provider.Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT, uri)
+                                else Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS, uri)
+                                startActivity(intent)
+                            } catch (e: Exception) {
+                                try {
+                                    startActivity(Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                        Uri.parse("package:" + packageName)))
+                                } catch (e2: Exception) {}
+                            }
                             result.success(null)
                         }
                         "pickTone" -> {
@@ -683,12 +713,9 @@ class Notify : BroadcastReceiver() {
 
     private fun isOpen(context: Context): Boolean {
         if (context.getSystemService(KeyguardManager::class.java).isKeyguardLocked) return false
-        val running = context.getSystemService(ActivityManager::class.java).runningAppProcesses
-            ?: return false
-        return running.any {
-            it.processName == context.packageName &&
-                it.importance == ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND
-        }
+        // Set by the screen itself: true only between onStart and onStop.
+        return context.getSharedPreferences("walak_notifications", Context.MODE_PRIVATE)
+            .getBoolean("app_visible", false)
     }
 
     private fun circle(source: Bitmap): Bitmap {
