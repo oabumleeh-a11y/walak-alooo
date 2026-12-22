@@ -4464,6 +4464,34 @@ class _ForwardPickerState extends State<ForwardPicker> {
   }
 }
 
+// A call shows in the chat like a message: type, result, length and time.
+Future<void> logCallInChat(String other, bool video, String result, int secs) async {
+  if (result == 'failed') return;
+  final me = FirebaseAuth.instance.currentUser!.uid;
+  final ids = [me, other]..sort();
+  final now = FieldValue.serverTimestamp();
+  final messageRef = db.collection('chats').doc(ids.join('_')).collection('messages').doc();
+  final what = video ? 'مكالمة فيديو' : 'مكالمة صوتية';
+  final summary = switch (result) {
+    'answered' => '📞 $what',
+    'declined' => '📞 $what مرفوضة',
+    _ => '📞 $what فائتة',
+  };
+  final last = {'last': summary, 'lastFrom': me, 'lastAt': now};
+  final missed = result != 'answered' && result != 'declined';
+  final batch = db.batch();
+  batch.set(messageRef, {
+    'text': summary,
+    'call': {'video': video, 'result': result, 'secs': secs},
+    'from': me,
+    'at': now,
+    'got': false,
+  });
+  batch.update(friendDoc(me, other), last);
+  batch.update(friendDoc(other, me), {...last, if (missed) 'unread': FieldValue.increment(1)});
+  await batch.commit();
+}
+
 // Sends a chat message from outside the chat screen (status reactions and replies).
 Future<void> sendTo(String other, String summary, Map<String, dynamic> content) async {
   final me = FirebaseAuth.instance.currentUser!.uid;
@@ -10688,12 +10716,88 @@ class _ChatRoomState extends State<ChatRoom> with WidgetsBindingObserver {
     );
   }
 
+  // One line in the chat for a voice or video call.
+  Widget callBubble(Map<String, dynamic> m, bool mine) {
+    final info = Map<String, dynamic>.from(m['call'] as Map);
+    final video = info['video'] == true;
+    final result = '${info['result']}';
+    final secs = (info['secs'] as num?)?.toInt() ?? 0;
+    final kind = video ? 'مكالمة فيديو' : 'مكالمة صوتية';
+    final answered = result == 'answered';
+    final bad = !answered && (mine ? false : result != 'declined');
+    final title = answered
+        ? (mine ? '$kind صادرة' : '$kind واردة')
+        : mine
+            ? switch (result) {
+                'declined' => 'تم رفض المكالمة',
+                'busy' => 'الخط مشغول',
+                'cancelled' => 'ألغيت المكالمة',
+                _ => 'لم يتم الرد',
+              }
+            : (result == 'declined' ? 'رفضت المكالمة' : '$kind فائتة');
+    final at = m['at'];
+    final time = at is Timestamp ? formatClock(at.toDate()) : '';
+    final length = answered
+        ? '${(secs ~/ 60).toString().padLeft(2, '0')}:${(secs % 60).toString().padLeft(2, '0')}'
+        : '';
+    final sub = [if (length.isNotEmpty) length, if (time.isNotEmpty) time].join(' • ');
+    final tone = bad ? const Color(0xFFE53935) : (answered ? const Color(0xFF2EBD59) : grey);
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: 5),
+        child: InkWell(
+          borderRadius: BorderRadius.circular(18),
+          onTap: selecting || isGroup
+              ? null
+              : () => startCall(context, widget.uid, widget.contact.name, video),
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
+            decoration: BoxDecoration(
+              color: Colors.white,
+              borderRadius: BorderRadius.circular(18),
+              border: Border.all(color: const Color(0xFFE3ECF5)),
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(
+                  video
+                      ? Icons.videocam
+                      : (answered
+                          ? (mine ? Icons.call_made : Icons.call_received)
+                          : (bad ? Icons.call_missed : Icons.call_end)),
+                  color: tone,
+                  size: 22,
+                ),
+                const SizedBox(width: 10),
+                Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(title,
+                        style: TextStyle(
+                            fontWeight: FontWeight.w700,
+                            fontSize: 14,
+                            color: bad ? tone : navy)),
+                    if (sub.isNotEmpty)
+                      Text(sub, style: const TextStyle(fontSize: 11.5, color: grey)),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
   Widget bubbleCore(String id, Map<String, dynamic> m, bool pending,
       {bool head = true, bool tail = true}) {
     final mine = m['from'] == me;
     final removed = m['deleted'] == true ||
         optimisticDeletedMessageIds.contains(id) ||
         locallyDeletedMessageIds.contains(id);
+    if (m['call'] is Map && !removed) return callBubble(m, mine);
     final color = mine ? Colors.white : ink;
     final audio = m['audio'] as Blob?;
     final image = m['image'] as Blob?;
@@ -12282,6 +12386,7 @@ class _CallPageState extends State<CallPage> {
                 'cancelled' => 'cancelled',
                 _ => 'failed',
               };
+    if (!incoming) unawaited(logCallInChat(widget.peer, videoCall, result, secs).catchError((Object _) {}));
     unawaited(db.collection('users').doc(me).collection('calls').doc(ref.id).set({
       'with': widget.peer,
       'name': widget.peerName,
