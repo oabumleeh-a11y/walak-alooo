@@ -79,9 +79,16 @@ class MainActivity : FlutterActivity() {
 
     private fun takeCallExtras(intent: Intent?) {
         val id = intent?.getStringExtra("callId") ?: return
-        callExtras = mapOf("callId" to id, "accept" to intent.getBooleanExtra("accept", false))
+        val decline = intent.getBooleanExtra("decline", false)
+        callExtras = mapOf("callId" to id, "accept" to intent.getBooleanExtra("accept", false),
+            "decline" to decline)
         intent.removeExtra("callId")
         intent.removeExtra("accept")
+        intent.removeExtra("decline")
+        if (decline) {
+            getSystemService(NotificationManager::class.java).cancel(("call_" + id).hashCode())
+            return
+        }
         if (Build.VERSION.SDK_INT >= 27) {
             setShowWhenLocked(true)
             setTurnScreenOn(true)
@@ -644,16 +651,15 @@ class Notify : BroadcastReceiver() {
         val flags = PendingIntent.FLAG_UPDATE_CURRENT or
             (if (Build.VERSION.SDK_INT >= 23) PendingIntent.FLAG_IMMUTABLE else 0)
 
-        fun open(accept: Boolean, code: Int): PendingIntent {
+        fun open(accept: Boolean, code: Int, decline: Boolean = false): PendingIntent {
             val launch = context.packageManager.getLaunchIntentForPackage(context.packageName)!!
             launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
             launch.putExtra("callId", callId)
             launch.putExtra("accept", accept)
+            launch.putExtra("decline", decline)
             return PendingIntent.getActivity(context, id + code, launch, flags)
         }
-        val declineIntent = Intent(context, CallAction::class.java)
-        declineIntent.putExtra("callId", callId)
-        val decline = PendingIntent.getBroadcast(context, id + 3, declineIntent, flags)
+        val decline = open(false, 3, true)
 
         val builder = if (Build.VERSION.SDK_INT >= 26)
             Notification.Builder(context, channelId) else Notification.Builder(context)
