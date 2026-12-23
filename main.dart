@@ -12212,8 +12212,9 @@ class _CallPageState extends State<CallPage> {
     }, onError: (_) {});
   }
 
-  Future<void> startOutgoing() async {
-    unawaited(Sfx.play('dial', loop: true));
+  // Listens for the called phone's notes. It must start only after the call document exists:
+  // the rules read that document, and a listener started earlier would be refused and stop.
+  void listenSignals() {
     // The other phone writes this note when the call reaches it (even with the app closed).
     // Its secret comes only through the push to that phone, so the caller cannot forge it.
     ackSub = db.collection('callacks').doc(ref.id).snapshots().listen((snap) {
@@ -12224,7 +12225,7 @@ class _CallPageState extends State<CallPage> {
         unawaited(Sfx.play('ringback', loop: true));
         if (mounted) setState(() {});
       }
-    }, onError: (_) {});
+    }, onError: (e) => Diag.add('تعذر متابعة تأكيد الوصول: $e'));
     // "Decline" pressed in the notification of a closed app: stop at once.
     declineSub = db.collection('calldeclines').doc(ref.id).snapshots().listen((snap) {
       if (!snap.exists || ended) return;
@@ -12234,6 +12235,10 @@ class _CallPageState extends State<CallPage> {
           .catchError((Object _) {}));
       unawaited(finish('declined'));
     }, onError: (_) {});
+  }
+
+  Future<void> startOutgoing() async {
+    unawaited(Sfx.play('dial', loop: true));
     if (!await getMedia()) {
       await finish('failed');
       return;
@@ -12269,6 +12274,7 @@ class _CallPageState extends State<CallPage> {
     flushWaiting();
     listenDoc();
     listenCandidates();
+    listenSignals();
     unawaited(server('notify', {'to': widget.peer, 'messageId': 'call_${ref.id}'}).then((r) {
       Diag.add('إرسال إشعار المكالمة للطرف الآخر: ${r['error'] ?? 'تم'}${r['status'] != null ? ' (${r['status']})' : ''}');
       // "Connecting" goes on until the other phone confirms that the call reached it.
